@@ -31,7 +31,8 @@ Not in scope for now: cardio tracking, fixed routines/templates (to come later, 
   - URL: `https://tghcswpjfumozhzkmydj.supabase.co`
   - Client key: publishable key (`sb_publishable_…`). It is safe to ship in the app because Row Level Security restricts every row to its owner.
 - **Auth:** Supabase email + password, signed in once on the phone (the session persists). New sign-ups are switched off after Stuart's account exists.
-- **Reviews:** a `gym-review` skill does the work, and a fortnightly scheduled task points at it. It reads the `gym` tables through the Supabase connector and writes a row to `gym.reviews`, which the app shows. A light weekly touch keeps the free project from pausing.
+- **Weekly job (one skill, one scheduled task):** a `gym-weekly` skill, run by a weekly scheduled task, holds all the instructions. Every week it reads the `gym` tables through the Supabase connector and refreshes a Google Sheet copy of the data (this run also counts as the activity that stops the free project pausing). Every other week, from M4, the same run also writes a review to `gym.reviews`, which the app shows. Stuart can also say "update my gym sheet" in any chat.
+- **Google Sheet export:** a one-way copy, rebuilt weekly. Tab `Sets`: one row per logged set (date, exercise, muscle group, set number, weight kg, reps, effort). Tab `Sessions`: one row per session (date, duration, exercises, sets, kg moved). Edits in the Sheet don't flow back to the app.
 
 ## Data model (schema `gym`)
 
@@ -77,9 +78,9 @@ The fortnightly Claude review goes further: patterns across sessions, balance be
 ## Milestones
 
 1. **M1: Offline logging core.** App shell plus service worker, install to home screen, IndexedDB, exercise library with notes, start/log/finish a session with last-time pre-fill, effort rating, history list. No sync yet. Usable at the gym from day one.
-2. **M2: Sync.** Supabase sign-in, push/pull sync, status indicator, JSON export.
+2. **M2: Sync and Sheet export.** Supabase sign-in, push/pull sync, status indicator. Then the `gym-weekly` skill and weekly scheduled task, refreshing the Google Sheet (and keeping Supabase awake).
 3. **M3: Progress views.** Exercise detail charts, personal bests, progression nudge, neglect hints.
-4. **M4: Reviews.** `gym-review` skill plus fortnightly scheduled task, and the Reviews screen in the app.
+4. **M4: Reviews.** Add the fortnightly review step to the `gym-weekly` skill (no new task), and the Reviews screen in the app.
 5. **Later:** rest timer, routine templates (once reviews suggest one), link to the Daily Weigh-In review.
 
 ## Setup steps (Stuart)
