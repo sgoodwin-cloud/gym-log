@@ -81,7 +81,8 @@ The fortnightly Claude review goes further: patterns across sessions, balance be
 2. **M2: Sync and Sheet export.** Supabase sign-in, push/pull sync, status indicator. Then the `gym-weekly` skill and weekly scheduled task, refreshing the Google Sheet (and keeping Supabase awake).
 3. **M3: Progress views.** Exercise detail charts, personal bests, progression nudge, neglect hints.
 4. **M4: Reviews.** Add the fortnightly review step to the `gym-weekly` skill (no new task), and the Reviews screen in the app.
-5. **Later:** rest timer, routine templates (once reviews suggest one), link to the Daily Weigh-In review.
+5. **M5: Gym dashboard.** A Claude artifact dashboard, like the Upper Beeding coaches' dashboard, built from the Google Sheet: trends per exercise, volume and frequency by muscle group, effort over time, plateaus and the review history. Refreshed by a step in the `gym-weekly` skill (no new task). Start once there's enough data to be worth analysing — roughly 6–8 weeks or 15–20 sessions. In-app charts (M3) stay small and glanceable for use at the gym; the dashboard is the big-screen analysis.
+6. **Later:** rest timer, routine templates (once reviews suggest one), link to the Daily Weigh-In review.
 
 ## Setup steps (Stuart)
 
