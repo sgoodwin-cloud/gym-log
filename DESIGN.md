@@ -1,0 +1,96 @@
+# Gym Tracker — Design Doc
+
+Last updated: 14 December 2026
+
+## Status
+
+- **v1.0.0 — Milestone 1 shipped** (14 Dec 2026): offline logging core. Repo `sgoodwin-cloud/gym-log`, live at `https://sgoodwin-cloud.github.io/gym-log/` once Pages is on.
+- Next: Milestone 2 (sync).
+
+## Code layout
+
+No build step. `index.html`, `style.css`, `app.js` (all logic: IndexedDB store mirrored in memory, hash router, screens), `sw.js` (offline cache + update flow), `manifest.webmanifest`, `icons/`. Local records carry `_dirty: 1` and soft deletes (`deleted_at`) so Milestone 2 can push them to Supabase unchanged.
+
+## Purpose
+
+A phone app for logging weights sessions at the gym: what exercises Stuart did, the weights, sets, reps and how hard each one felt. It also keeps standing notes per machine (seat height, pad positions) so every session starts from the same setup. Over time the log feeds a fortnightly Claude review. The review spots patterns and progression, and later suggests a consistent routine.
+
+Not in scope for now: cardio tracking, fixed routines/templates (to come later, likely suggested by the review), and multiple gyms (95%+ of sessions are at one gym, so each machine is its own exercise).
+
+## Key constraints
+
+- **Must work fully offline.** Phone signal at the gym is very poor. The app has to open, log a whole session and save it with no connection, then sync when data is available again.
+- **Fast one-handed logging.** The app pre-fills each exercise from last time, so most of a session is ticking sets off. Tap targets are large.
+- **Single user.** Only Stuart's data. Anyone else who opens the app sees a sign-in screen and nothing more.
+
+## Architecture
+
+- **App:** static web app (HTML/CSS/JS, no build step) hosted on GitHub Pages and installed to the iPhone home screen. Same route as Swipe Snake and Flip 7. A service worker caches the app shell so it opens offline.
+- **Local store:** IndexedDB on the phone holds everything. It is the source of truth while in the gym.
+- **Sync store:** Supabase project `personal-projects` (eu-west-2, free plan), schema `gym`. The project is shared with any future small apps, and each one gets its own schema.
+  - URL: `https://tghcswpjfumozhzkmydj.supabase.co`
+  - Client key: publishable key (`sb_publishable_…`). It is safe to ship in the app because Row Level Security restricts every row to its owner.
+- **Auth:** Supabase email + password, signed in once on the phone (the session persists). New sign-ups are switched off after Stuart's account exists.
+- **Reviews:** a `gym-review` skill does the work, and a fortnightly scheduled task points at it. It reads the `gym` tables through the Supabase connector and writes a row to `gym.reviews`, which the app shows. A light weekly touch keeps the free project from pausing.
+
+## Data model (schema `gym`)
+
+All tables have `id` (uuid, generated on the phone so offline records can be created), `user_id` (defaults to the signed-in user), `created_at`, `updated_at` (auto-touched) and `deleted_at` (soft delete, so deletions sync).
+
+| Table | What it holds |
+|---|---|
+| `exercises` | Library: name, kind (machine / free_weight / cable / bodyweight / other), muscle group, **notes** (seat settings etc.), default sets/reps/weight, weight step (default 2.5 kg), archived flag |
+| `sessions` | A gym visit: started/ended times, session note |
+| `session_exercises` | An exercise within a session: order, **effort** (`easy` = 3+ reps left, `moderate` = 1–2 left, `max` = nothing left), note |
+| `sets` | Set number, weight (kg), reps, completed |
+| `reviews` | Claude's review: period, markdown summary, structured suggestions (jsonb) |
+
+Weights are in kg.
+
+## Sync design
+
+- Every local change marks the record dirty with its `updated_at`.
+- When online (on app open, on `online` event, after finishing a session, and via a manual "Sync" button), the app:
+  1. pushes dirty records as upserts in dependency order (exercises → sessions → session_exercises → sets);
+  2. pulls rows changed on the server since the last successful pull (this is how reviews arrive);
+  3. resolves conflicts by last-writer-wins on `updated_at`. That's fine for a single user on one phone.
+- The app always shows sync status: "All synced", "3 changes waiting" or "Offline".
+- Nothing is lost if sync fails. Records stay dirty until the server confirms them.
+
+## Screens
+
+1. **Today / Session.** "Start session" opens a session. "Add exercise" shows the library sorted by most-used, with search and muscle-group filters. Each added exercise shows its machine notes and last time's sets, pre-filled. You tick sets, nudge weight/reps with +/- buttons, and tap the effort rating. "Finish session" closes it.
+2. **Library.** List and edit exercises, including the standing notes. You can add a new exercise mid-session in two taps.
+3. **Exercise detail.** Notes, history table, chart of working weight and volume over time, personal bests, and a progression nudge.
+4. **History.** Past sessions by date, opened read-only, with edit allowed.
+5. **Reviews.** Latest Claude review and past ones.
+6. **Settings.** Sign-in, sync status, export data as JSON (backup).
+
+## Analysis rules (in-app)
+
+- **Progression nudge:** if every set reached the target reps at the same weight in 2 of the last 3 sessions, and effort wasn't `max`, suggest adding one weight step.
+- **Neglect hint:** muscle groups not trained in 14+ days.
+- **Plateau flag:** same top weight for 4+ sessions. This is shown neutrally, because strength gains are slower while losing weight.
+
+The fortnightly Claude review goes further: patterns across sessions, balance between muscle groups, frequency, and once there's enough history, a suggested routine built from what Stuart already does.
+
+## Milestones
+
+1. **M1: Offline logging core.** App shell plus service worker, install to home screen, IndexedDB, exercise library with notes, start/log/finish a session with last-time pre-fill, effort rating, history list. No sync yet. Usable at the gym from day one.
+2. **M2: Sync.** Supabase sign-in, push/pull sync, status indicator, JSON export.
+3. **M3: Progress views.** Exercise detail charts, personal bests, progression nudge, neglect hints.
+4. **M4: Reviews.** `gym-review` skill plus fortnightly scheduled task, and the Reviews screen in the app.
+5. **Later:** rest timer, routine templates (once reviews suggest one), link to the Daily Weigh-In review.
+
+## Setup steps (Stuart)
+
+- [x] Create the public GitHub repo `gym-log`.
+- [ ] Switch on GitHub Pages (Settings → Pages → Deploy from a branch → main, / root), then Add to Home Screen from Safari.
+- [ ] After M2: sign up once from the app, then in Supabase → Authentication → Sign In / Providers, turn off "Allow new users to sign up".
+- [ ] If sync errors mention the schema: Supabase → Project Settings → Data API → Exposed schemas, and check that `gym` is listed (it has been added via SQL).
+
+## Gotchas to carry over
+
+- iOS home-screen apps have their own storage, separate from Safari. Install first, then sign in from the installed app.
+- iOS can clear web-app storage if the app goes unused for weeks. Regular sync plus the JSON export guard against that.
+- Bump the service worker cache version on every release, or the phone keeps the old app.

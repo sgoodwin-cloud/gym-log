@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101214">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Gym Log">
+<title>Gym Log</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="update-bar" hidden><span>A new version is ready</span><button id="update-btn">Update</button></div>
+<main id="view"></main>
+<nav id="tabs">
+  <a href="#/session" data-tab="session"><span class="ti">●</span>Session</a>
+  <a href="#/library" data-tab="library"><span class="ti">☰</span>Exercises</a>
+  <a href="#/history" data-tab="history"><span class="ti">↺</span>History</a>
+  <a href="#/more" data-tab="more"><span class="ti">⋯</span>More</a>
+</nav>
+<div id="sheet-root"></div>
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
