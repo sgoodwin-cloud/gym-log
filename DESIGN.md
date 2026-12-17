@@ -105,13 +105,13 @@ The weekly progress review goes further: patterns across sessions, balance betwe
 ## Decisions log
 
 - 17 Dec 2026: Pull by a server-stamped `synced_at`, decide conflicts by the phone's `updated_at`. The original "touch" trigger overwrote the phone's edit time with the server's, which breaks last-writer-wins.
-  - Lesson: In offline-first sync, keep two timestamps: the client's edit time decides conflicts, and a server-stamped received time is the pull cursor. Never let a server trigger overwrite the client's edit time.
+  - Lesson (in playbook): In offline-first sync, keep two timestamps: the client's edit time decides conflicts, and a server-stamped received time is the pull cursor. Never let a server trigger overwrite the client's edit time.
 - 17 Dec 2026: No sign-up screen. Stuart's user is made in the Supabase dashboard (auto-confirmed) and public sign-ups are off. Simpler and safer than a sign-up flow with email confirmation for a one-person app.
 - 17 Dec 2026: Sign-in is optional, not a gate: the app works fully without it, and data is per phone, so nobody else sees Stuart's logs.
 - 17 Dec 2026: After a pull, tidy duplicate exercise names, soft-deleting unused copies.
-  - Lesson: Starter data that an app seeds on a fresh install will duplicate the user's synced data once they sign in. Seed by name and tidy unused duplicates after the first pull.
+  - Lesson (in playbook): Starter data that an app seeds on a fresh install will duplicate the user's synced data once they sign in. Seed by name and tidy unused duplicates after the first pull.
 - 17 Dec 2026: The Sheet is rebuilt by writing the new rows first and clearing leftover rows afterwards, not clear-then-write, and the export reads only finished sessions and completed sets.
-  - Lesson: When a scheduled job rebuilds an export, write the new data first and clear the leftover rows after, so a failed run leaves the old copy rather than an empty one.
+  - Lesson (in playbook): When a scheduled job rebuilds an export, write the new data first and clear the leftover rows after, so a failed run leaves the old copy rather than an empty one.
 - 17 Dec 2026: One skill holds the export steps; the scheduled task only points at it.
 
 ## Gotchas to carry over
