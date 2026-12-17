@@ -1,7 +1,7 @@
 /* Gym Log — offline-first gym tracker. Milestone 1: local logging only (no sync yet). */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews'];
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body'];
 const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', other: 'Other' };
@@ -171,7 +171,8 @@ const routes = [
 ];
 let tickTimer;
 function render({ keepScroll = false } = {}) {
-  const y = window.scrollY;
+  const sc = $('#scroller');
+  const y = sc.scrollTop;
   clearInterval(tickTimer);
   const hash = location.hash || '#/session';
   let matched = false;
@@ -181,7 +182,7 @@ function render({ keepScroll = false } = {}) {
   const tabFor = { session: 'session', library: 'library', exercise: 'library', history: 'history', more: 'more' }[tab];
   const viewingPast = tab === 'session' && hash.split('/').length > 2;
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === (viewingPast ? 'history' : tabFor)));
-  window.scrollTo(0, keepScroll ? y : 0);
+  sc.scrollTop = keepScroll ? y : 0;
 }
 window.addEventListener('hashchange', () => { closeSheet(); render(); });
 const rerender = () => render({ keepScroll: true });
@@ -288,8 +289,8 @@ function exerciseCard(se, session) {
   sets.forEach(s => {
     h += `<div class="setrow${s.completed ? ' done' : ''}" data-set="${s.id}">
       <span class="num">${s.set_number}</span>
-      <div class="stepper"><button data-act="w-" aria-label="Less weight">−</button><input data-f="weight_kg" inputmode="decimal" value="${s.weight_kg ?? ''}" placeholder="–" aria-label="Weight kg"><button data-act="w+" aria-label="More weight">+</button></div>
-      <div class="stepper"><button data-act="r-" aria-label="Fewer reps">−</button><input data-f="reps" inputmode="numeric" value="${s.reps ?? ''}" placeholder="–" aria-label="Reps"><button data-act="r+" aria-label="More reps">+</button></div>
+      <div class="stepper"><button data-act="w-" aria-label="Less weight">−</button><input data-f="weight_kg" inputmode="decimal" value="${s.weight_kg ?? ''}" placeholder="kg" aria-label="Weight kg"><button data-act="w+" aria-label="More weight">+</button></div>
+      <div class="stepper"><button data-act="r-" aria-label="Fewer reps">−</button><input data-f="reps" inputmode="numeric" value="${s.reps ?? ''}" placeholder="reps" aria-label="Reps"><button data-act="r+" aria-label="More reps">+</button></div>
       <button class="tick" data-act="tick" aria-label="Tick set">✓</button></div>`;
   });
   h += `</div><button class="addset" data-act="add-set">+ Add set</button>
@@ -319,8 +320,10 @@ function bindSessionEditor(session, isActive) {
         const step = Number(ex?.weight_step_kg) || 2.5;
         const cur = Number(set.weight_kg) || 0;
         const v = Math.max(0, Math.round((cur + (btn.dataset.act === 'w+' ? step : -step)) * 100) / 100);
+        const wasBlank = set.weight_kg === null || set.weight_kg === undefined || set.weight_kg === '';
         update('sets', set.id, { weight_kg: v });
         $('input[data-f="weight_kg"]', row).value = v;
+        if (wasBlank) fillDown(set.id, 'weight_kg', v);
         refreshStats(session.id); break;
       }
       case 'r-': case 'r+': {
@@ -362,9 +365,21 @@ function bindSessionEditor(session, isActive) {
     if (v !== null && (isNaN(v) || v < 0)) { v = null; input.value = ''; }
     if (input.dataset.f === 'reps' && v !== null) { v = Math.round(v); input.value = v; }
     update('sets', row.dataset.set, { [input.dataset.f]: v });
+    fillDown(row.dataset.set, input.dataset.f, v);
     refreshStats(session.id);
   };
   view.onfocusin = e => { if (e.target.matches('input[data-f]')) e.target.select(); };
+}
+// When a weight or reps value is set, copy it down to later sets of the same exercise that are still blank.
+function fillDown(setId, field, value) {
+  const set = state.sets.get(setId);
+  if (!set || value === null) return;
+  setsFor(set.session_exercise_id).filter(x => x.set_number > set.set_number && !x.completed && (x[field] === null || x[field] === undefined || x[field] === ''))
+    .forEach(x => {
+      update('sets', x.id, { [field]: value });
+      const inp = document.querySelector(`[data-set="${x.id}"] input[data-f="${field}"]`);
+      if (inp) inp.value = value;
+    });
 }
 function refreshStats(sid) {
   const st = sessionStats(sid);
@@ -415,14 +430,23 @@ function openAddExercise(session) {
   $('#ex-list', sheet).onclick = e => {
     const it = e.target.closest('[data-id]'); if (!it) return;
     if (inSession.has(it.dataset.id)) { toast('Already in this session'); return; }
-    addExerciseToSession(session, state.exercises.get(it.dataset.id));
-    closeSheet(); rerender();
-    setTimeout(() => window.scrollTo(0, document.body.scrollHeight), 50);
+    const se = addExerciseToSession(session, state.exercises.get(it.dataset.id));
+    closeSheet(); rerender(); revealCard(se.id);
   };
   $('#ex-new', sheet).onclick = () => openExerciseForm(null, ex => {
-    addExerciseToSession(session, ex); rerender();
-    setTimeout(() => window.scrollTo(0, document.body.scrollHeight), 50);
+    const se = addExerciseToSession(session, ex); rerender(); revealCard(se.id);
   }, $('#ex-q', sheet).value.trim());
+}
+
+// Bring a newly added exercise card to the top of the screen so it's obvious where it went.
+function revealCard(seId) {
+  requestAnimationFrame(() => {
+    const card = document.querySelector(`[data-se="${seId}"]`);
+    if (!card) return;
+    const sc = $('#scroller');
+    sc.scrollTo({ top: card.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - 12, behavior: 'smooth' });
+    card.animate([{ boxShadow: '0 0 0 2px var(--accent)' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1200 });
+  });
 }
 
 function exerciseMenu(se, session) {
@@ -527,7 +551,6 @@ function openExerciseForm(ex, onSaved, presetName = '') {
     ${isNew ? '' : `<button class="btn ghost big" id="f-archive" style="margin-top:10px">${e.archived ? 'Restore to the library' : 'Archive (hide from the add list)'}</button>`}`, { full: true });
   $('[data-close]', s).onclick = closeSheet;
   $('#f-kind', s).onchange = ev => { if (isNew) $('#f-step', s).value = ['machine', 'cable'].includes(ev.target.value) ? 5 : 2.5; };
-  if (isNew && !presetName) setTimeout(() => $('#f-name', s).focus(), 250);
   const num = (id, int) => { const v = $(id, s).value.trim().replace(',', '.'); if (v === '') return null; const n = Number(v); return isNaN(n) ? null : int ? Math.round(n) : n; };
   $('#f-save', s).onclick = () => {
     const name = $('#f-name', s).value.trim();
@@ -550,7 +573,6 @@ function openNoteEditor(ex) {
     <textarea class="input" id="n-text" placeholder="e.g. Seat on 4, back pad at 2">${esc(ex.notes || '')}</textarea>
     <button class="btn primary big" id="n-save" style="margin-top:10px">Save note</button>`);
   $('[data-close]', s).onclick = closeSheet;
-  setTimeout(() => $('#n-text', s).focus(), 250);
   $('#n-save', s).onclick = () => { update('exercises', ex.id, { notes: $('#n-text', s).value.trim() || null }); closeSheet(); rerender(); toast('Note saved'); };
 }
 
@@ -706,6 +728,20 @@ function setupSW() {
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
 }
+
+/* ---------- iOS keyboard fix ----------
+   The page itself should never be scrolled. iOS scrolls it to show a focused field and sometimes
+   doesn't put it back when the keyboard closes, which strands the tab bar and sheets mid-screen. */
+function resetWindowScroll() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return; // keyboard still up: leave iOS alone
+  if (window.scrollY || window.scrollX || document.documentElement.scrollTop || document.body.scrollTop) {
+    window.scrollTo(0, 0); document.documentElement.scrollTop = 0; document.body.scrollTop = 0;
+  }
+}
+document.addEventListener('focusout', () => { setTimeout(resetWindowScroll, 60); setTimeout(resetWindowScroll, 350); });
+window.addEventListener('scroll', () => setTimeout(resetWindowScroll, 60), { passive: true });
+if (window.visualViewport) window.visualViewport.addEventListener('resize', () => setTimeout(resetWindowScroll, 60));
 
 /* ---------- Boot ---------- */
 (async function boot() {

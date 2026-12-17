@@ -5,6 +5,7 @@ Last updated: 14 December 2026
 ## Status
 
 - **v1.0.0 — Milestone 1 shipped** (14 Dec 2026): offline logging core. Repo `sgoodwin-cloud/gym-log`, live at `https://sgoodwin-cloud.github.io/gym-log/` once Pages is on.
+- **v1.0.1** (17 Dec 2026): fixes from the first gym session. Tab bar and pop-up panels no longer get stranded mid-screen after the keyboard closes; a newly added exercise scrolls into view and flashes; a weight or reps typed into one set fills down to the blank sets below it.
 - Next: Milestone 2 (sync).
 
 ## Code layout
@@ -92,6 +93,8 @@ The fortnightly Claude review goes further: patterns across sessions, balance be
 - [ ] If sync errors mention the schema: Supabase → Project Settings → Data API → Exposed schemas, and check that `gym` is listed (it has been added via SQL).
 
 ## Gotchas to carry over
+
+- iOS home-screen apps: don't let the page itself scroll. Use a fixed-height app shell with one inner scroller and the tab bar in normal flow; reset any window scroll when the keyboard closes; avoid programmatic focus() in sheets. Otherwise fixed elements get stranded mid-screen.
 
 - iOS home-screen apps have their own storage, separate from Safari. Install first, then sign in from the installed app.
 - iOS can clear web-app storage if the app goes unused for weeks. Regular sync plus the JSON export guard against that.
