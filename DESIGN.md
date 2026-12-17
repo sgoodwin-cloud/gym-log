@@ -17,7 +17,7 @@ No build step. `index.html`, `style.css`, `app.js` (all logic: IndexedDB store m
 
 ## Purpose
 
-A phone app for logging weights sessions at the gym: what exercises Stuart did, the weights, sets, reps and how hard each one felt. It also keeps standing notes per machine (seat height, pad positions) so every session starts from the same setup. Over time the log feeds a fortnightly Claude review. The review spots patterns and progression, and later suggests a consistent routine.
+A phone app for logging weights sessions at the gym: what exercises Stuart did, the weights, sets, reps and how hard each one felt. It also keeps standing notes per machine (seat height, pad positions) so every session starts from the same setup. Over time the log feeds a combined weekly progress review (weight and gym together) that spots patterns and progression, and later suggests a consistent routine.
 
 Not in scope for now: cardio tracking, fixed routines/templates (to come later, likely suggested by the review), and multiple gyms (95%+ of sessions are at one gym, so each machine is its own exercise).
 
@@ -35,7 +35,8 @@ Not in scope for now: cardio tracking, fixed routines/templates (to come later, 
   - URL: `https://tghcswpjfumozhzkmydj.supabase.co`
   - Client key: publishable key (`sb_publishable_…`). It is safe to ship in the app because Row Level Security restricts every row to its owner.
 - **Auth:** Supabase email + password, signed in once on the phone (the session persists). New sign-ups are switched off after Stuart's account exists.
-- **Weekly job (one skill, one scheduled task):** a `gym-weekly` skill, run by a weekly scheduled task, holds all the instructions. Every week it reads the `gym` tables through the Supabase connector and refreshes a Google Sheet copy of the data (this run also counts as the activity that stops the free project pausing). Every other week, from M4, the same run also writes a review to `gym.reviews`, which the app shows. Stuart can also say "update my gym sheet" in any chat.
+- **Weekly job (one skill, one scheduled task):** a `gym-weekly` skill, run by a weekly scheduled task, holds all the instructions. Every week it reads the `gym` tables through the Supabase connector and refreshes a Google Sheet copy of the data (this run also counts as the activity that stops the free project pausing). It runs on Sunday night so the Sheet is current before Monday's review. It does no analysis. Stuart can also say "update my gym sheet" in any chat.
+- **Weekly progress review (from M4):** the existing `weigh-in-review` skill and its Monday ~9am task become one combined weight-and-gym review. It reads weight from the Daily Weigh-In artifact and training from the gym Sheet, writes the weight review to the Weigh-In page as now (with an exercise section), and writes the gym part to `gym.reviews` so the app shows it. No separate gym review task.
 - **Google Sheet export:** a one-way copy, rebuilt weekly. Tab `Sets`: one row per logged set (date, exercise, muscle group, set number, weight kg, reps, effort). Tab `Sessions`: one row per session (date, duration, exercises, sets, kg moved). Edits in the Sheet don't flow back to the app.
 
 ## Data model (schema `gym`)
@@ -77,16 +78,16 @@ Weights are in kg.
 - **Neglect hint:** muscle groups not trained in 14+ days.
 - **Plateau flag:** same top weight for 4+ sessions. This is shown neutrally, because strength gains are slower while losing weight.
 
-The fortnightly Claude review goes further: patterns across sessions, balance between muscle groups, frequency, and once there's enough history, a suggested routine built from what Stuart already does.
+The weekly progress review goes further: patterns across sessions, balance between muscle groups, frequency, and once there's enough history, a suggested routine built from what Stuart already does.
 
 ## Milestones
 
 1. **M1: Offline logging core.** App shell plus service worker, install to home screen, IndexedDB, exercise library with notes, start/log/finish a session with last-time pre-fill, effort rating, history list. No sync yet. Usable at the gym from day one.
 2. **M2: Sync and Sheet export.** Supabase sign-in, push/pull sync, status indicator. Then the `gym-weekly` skill and weekly scheduled task, refreshing the Google Sheet (and keeping Supabase awake).
 3. **M3: Progress views.** Exercise detail charts, personal bests, progression nudge, neglect hints.
-4. **M4: Reviews.** Add the fortnightly review step to the `gym-weekly` skill (no new task), and the Reviews screen in the app.
+4. **M4: Combined weekly progress review (weight + gym).** Extend `weigh-in-review` into one Monday review covering both (merged from the earlier separate gym review and weigh-in link milestones, 17 Dec 2026). Gym section: sessions per week, cardio minutes, progression and plateaus, muscle-group balance, and later a suggested routine. Links between the two: training habit set against weekly weight change; whether main lifts hold or rise while weight falls (holding = losing fat; lifts slipping during fast loss = ease the deficit); strength relative to bodyweight (e.g. leg press kg per kg bodyweight). No cardio calorie estimates. Draw weight–training conclusions only after ~8 weeks of both; say "too early to tell" before then. Plus the Reviews screen in the app.
 5. **M5: Gym dashboard.** A Claude artifact dashboard, like the Upper Beeding coaches' dashboard, built from the Google Sheet: trends per exercise, volume and frequency by muscle group, effort over time, plateaus and the review history. Refreshed by a step in the `gym-weekly` skill (no new task). Start once there's enough data to be worth analysing — roughly 6–8 weeks or 15–20 sessions. In-app charts (M3) stay small and glanceable for use at the gym; the dashboard is the big-screen analysis.
-6. **Later:** rest timer, routine templates (once reviews suggest one), link to the Daily Weigh-In review.
+6. **Later:** rest timer, routine templates (once reviews suggest one).
 
 ## Setup steps (Stuart)
 
