@@ -153,3 +153,13 @@ textarea.input { min-height: 90px; resize: vertical; }
 .pill-effort { font-size: 12px; border-radius: 99px; padding: 1px 8px; border: 1px solid var(--line); color: var(--muted); }
 .pill-effort.max { border-color: var(--warn); color: var(--warn); }
 .pill-effort.easy { border-color: #4d6b23; color: var(--accent); }
+
+/* Cardio */
+.cardiorow { margin-top: 8px; }
+.cardio-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cardio-fields .f { margin-bottom: 8px; }
+.cardio-fields .wide { grid-column: 1 / -1; }
+.cardio-fields .chips { margin: 8px 0 0; }
+.tick.wide { width: 100%; font-size: 17px; font-weight: 700; }
+.cardiorow.done .tick { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.cardiorow.done .stepper { background: var(--done); }

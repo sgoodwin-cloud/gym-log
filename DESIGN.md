@@ -6,6 +6,8 @@ Last updated: 14 December 2026
 
 - **v1.0.0 — Milestone 1 shipped** (14 Dec 2026): offline logging core. Repo `sgoodwin-cloud/gym-log`, live at `https://sgoodwin-cloud.github.io/gym-log/` once Pages is on.
 - **v1.0.1** (17 Dec 2026): fixes from the first gym session. Tab bar and pop-up panels no longer get stranded mid-screen after the keyboard closes; a newly added exercise scrolls into view and flashes; a weight or reps typed into one set fills down to the blank sets below it.
+- **v1.1.0** (17 Dec 2026): cardio. New exercise type Cardio with what-to-record options (time + km, time + metres, preset programme + time, time only). Treadmill, Rowing machine and Stairmaster added automatically. Cardio logs one entry per exercise (one `sets` row using `duration_min`, `distance_m`, `preset`), with Easy / Moderate / All out effort. Past Stairmaster presets show as tap-to-pick chips.
+- **Pending database change:** `supabase/migrations/20261217_gym_cardio_fields.sql` must be applied before Milestone 2 (Supabase refused connections when it was written).
 - Next: Milestone 2 (sync).
 
 ## Code layout
@@ -41,10 +43,10 @@ All tables have `id` (uuid, generated on the phone so offline records can be cre
 
 | Table | What it holds |
 |---|---|
-| `exercises` | Library: name, kind (machine / free_weight / cable / bodyweight / other), muscle group, **notes** (seat settings etc.), default sets/reps/weight, weight step (default 2.5 kg), archived flag |
+| `exercises` | Library: name, kind (machine / free_weight / cable / bodyweight / cardio / other), `metrics` for cardio, muscle group, **notes** (seat settings etc.), default sets/reps/weight, weight step (default 2.5 kg), archived flag |
 | `sessions` | A gym visit: started/ended times, session note |
 | `session_exercises` | An exercise within a session: order, **effort** (`easy` = 3+ reps left, `moderate` = 1–2 left, `max` = nothing left), note |
-| `sets` | Set number, weight (kg), reps, completed |
+| `sets` | Set number, weight (kg), reps, completed. Cardio uses one row with `duration_min`, `distance_m` (always metres) and `preset` instead |
 | `reviews` | Claude's review: period, markdown summary, structured suggestions (jsonb) |
 
 Weights are in kg.

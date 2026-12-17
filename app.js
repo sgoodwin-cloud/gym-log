@@ -1,10 +1,22 @@
 /* Gym Log — offline-first gym tracker. Milestone 1: local logging only (no sync yet). */
 'use strict';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 const TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews'];
-const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body'];
-const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', other: 'Other' };
+const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body', 'Cardio'];
+const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', cardio: 'Cardio', other: 'Other' };
+// What a cardio exercise records. Distances are always stored in metres (sets.distance_m).
+const CARDIO_TRACKS = {
+  time_km: { label: 'Time and distance (km)', metrics: ['time', 'distance_km'] },
+  time_m: { label: 'Time and distance (metres)', metrics: ['time', 'distance_m'] },
+  preset_time: { label: 'Preset programme and time', metrics: ['preset', 'time'] },
+  time: { label: 'Time only', metrics: ['time'] },
+};
+const CARDIO_STARTER = [['Treadmill', ['time', 'distance_km']], ['Rowing machine', ['time', 'distance_m']], ['Stairmaster', ['preset', 'time']]];
+const EFFORT_CARDIO = { easy: 'Easy', moderate: 'Moderate', max: 'All out' };
+const isCardio = ex => !!ex && ex.kind === 'cardio';
+const metricsOf = ex => (ex && ex.metrics && ex.metrics.length) ? ex.metrics : ['time', 'distance_km'];
+const trackKeyOf = ex => Object.keys(CARDIO_TRACKS).find(k => CARDIO_TRACKS[k].metrics.join() === metricsOf(ex).join()) || 'time_km';
 const EFFORT = {
   easy: { short: '3+ left', long: 'Could have done 3+ more' },
   moderate: { short: '1–2 left', long: 'Could have done 1–2 more' },
@@ -99,12 +111,12 @@ function usage(exId) {
   return { count: h.length, last: h[0] ? h[0].session.started_at : null };
 }
 function sessionStats(sid) {
-  let sets = 0, volume = 0;
+  let sets = 0, volume = 0, cardioMin = 0;
   const ses = sesForSession(sid);
   ses.forEach(se => setsFor(se.id).forEach(s => {
-    if (s.completed) { sets++; volume += (Number(s.weight_kg) || 0) * (Number(s.reps) || 0); }
+    if (s.completed) { sets++; volume += (Number(s.weight_kg) || 0) * (Number(s.reps) || 0); cardioMin += Number(s.duration_min) || 0; }
   }));
-  return { exercises: ses.length, sets, volume };
+  return { exercises: ses.length, sets, volume, cardioMin };
 }
 
 /* ---------- Formatting ---------- */
@@ -122,7 +134,18 @@ function daysAgo(iso) {
   const d = Math.round((a - b) / 86400000);
   return d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
 }
-function summariseSets(sets) {
+const fmtKm = m => String(Math.round(Number(m) / 10) / 100);
+function fmtDist(m, ex) {
+  if (m === null || m === undefined || m === '') return null;
+  return metricsOf(ex).includes('distance_m') ? `${fmtNum(m)} m` : `${fmtKm(m)} km`;
+}
+function summariseCardio(sets, ex) {
+  const done = sets.filter(s => s.completed);
+  if (!done.length) return 'Not ticked';
+  return done.map(s => [s.preset, s.duration_min != null && s.duration_min !== '' ? `${fmtW(s.duration_min)} min` : null, fmtDist(s.distance_m, ex)].filter(Boolean).join(' · ') || 'Done').join(', ');
+}
+function summariseSets(sets, ex) {
+  if (isCardio(ex)) return summariseCardio(sets, ex);
   const done = sets.filter(s => s.completed);
   if (!done.length) return 'No sets ticked';
   const same = done.every(s => s.weight_kg == done[0].weight_kg && s.reps == done[0].reps);
@@ -206,8 +229,8 @@ function renderSessionTab() {
   if (last && stale.length) {
     html += `<h2>Not trained lately</h2><div class="card small sub">${stale.map(g => `${esc(g.group)} <span class="badge">${g.days === null ? 'never' : g.days + ' days'}</span>`).join(' &nbsp; ')}</div>`;
   }
-  if (!exercises().length) {
-    html += `<div class="empty-state">Your exercise library is empty. You can add exercises as you go during a session,
+  if (!exercises().some(e => !isCardio(e))) {
+    html += `<div class="empty-state">You have no weights exercises yet. You can add exercises as you go during a session,
       or start from a set of common machines and edit them.<br><br>
       <button class="btn" id="seed">Add 10 common machines</button></div>`;
   }
@@ -235,8 +258,19 @@ function neglectedGroups() {
 function seedStarter() {
   STARTER.forEach(([name, kind, group]) => {
     if (!exercises().some(e => e.name.toLowerCase() === name.toLowerCase()))
-      insert('exercises', { name, kind, muscle_group: group, notes: null, default_sets: 3, default_reps: 10, default_weight_kg: null, weight_step_kg: kind === 'machine' || kind === 'cable' ? 5 : 2.5, archived: false });
+      insert('exercises', { name, kind, muscle_group: group, notes: null, default_sets: 3, default_reps: 10, default_weight_kg: null, weight_step_kg: kind === 'machine' || kind === 'cable' ? 5 : 2.5, archived: false, metrics: null });
   });
+  seedCardio();
+}
+function seedCardio() {
+  let n = 0;
+  CARDIO_STARTER.forEach(([name, metrics]) => {
+    if (!exercises().some(e => e.name.toLowerCase() === name.toLowerCase())) {
+      insert('exercises', { name, kind: 'cardio', muscle_group: 'Cardio', notes: null, metrics, default_sets: 1, default_reps: null, default_weight_kg: null, weight_step_kg: null, archived: false });
+      n++;
+    }
+  });
+  return n;
 }
 
 function renderSessionView(id) {
@@ -263,7 +297,8 @@ function renderSessionEditor(session, isActive) {
   }
   html += `<div class="stat-row" style="margin:6px 0 14px"><div class="stat"><div class="v">${st.exercises}</div><div class="k">exercises</div></div>
     <div class="stat"><div class="v" id="stat-sets">${st.sets}</div><div class="k">sets ticked</div></div>
-    <div class="stat"><div class="v" id="stat-vol">${fmtNum(st.volume)}</div><div class="k">kg moved</div></div></div>`;
+    <div class="stat"><div class="v" id="stat-vol">${fmtNum(st.volume)}</div><div class="k">kg moved</div></div></div>
+    <div class="sub small" id="stat-cardio" style="margin:-6px 0 12px"${st.cardioMin ? '' : ' hidden'}>Plus ${fmtW(st.cardioMin)} min of cardio</div>`;
   if (!ses.length) html += `<div class="empty-state">${isActive ? 'Add your first exercise.' : 'No exercises in this session.'}</div>`;
   ses.forEach(se => { html += exerciseCard(se, session); });
   html += `<button class="btn primary big" id="add-ex" style="margin-top:4px">+ Add exercise</button>`;
@@ -279,12 +314,13 @@ function exerciseCard(se, session) {
   const lt = lastTime(se.exercise_id, session.id);
   // only show "last time" from sessions before this one
   const prev = lt && lt.session.started_at < session.started_at ? lt : exerciseHistory(se.exercise_id, session.id).find(h => h.session.started_at < session.started_at && h.sets.some(s => s.completed));
+  if (isCardio(ex)) return cardioCard(se, ex, sets, prev);
   const meta = [ex.muscle_group, KINDS[ex.kind]].filter(Boolean).join(' · ');
   let h = `<div class="card" data-se="${se.id}">
     <div class="ex-head"><div class="main"><h3>${esc(ex.name)}</h3><div class="sub small">${esc(meta)}</div></div>
     <button class="iconbtn" data-act="ex-menu" aria-label="Exercise options">⋯</button></div>
     <div class="note${ex.notes ? '' : ' empty'}" data-act="note">${ex.notes ? '📌 ' + esc(ex.notes) : '+ Add a setup note (seat height, pin position…)'}</div>
-    <div class="last">${prev ? `Last time (${fmtDate(prev.session.started_at)}): ${esc(summariseSets(prev.sets))}${prev.se.effort ? ' · ' + EFFORT[prev.se.effort].short : ''}` : 'First time logging this one'}</div>
+    <div class="last">${prev ? `Last time (${fmtDate(prev.session.started_at)}): ${esc(summariseSets(prev.sets, ex))}${prev.se.effort ? ' · ' + EFFORT[prev.se.effort].short : ''}` : 'First time logging this one'}</div>
     <div class="sethead"><span>Set</span><span>kg</span><span>Reps</span><span></span></div><div class="sets">`;
   sets.forEach(s => {
     h += `<div class="setrow${s.completed ? ' done' : ''}" data-set="${s.id}">
@@ -296,6 +332,39 @@ function exerciseCard(se, session) {
   h += `</div><button class="addset" data-act="add-set">+ Add set</button>
     <div class="effort"><div class="lbl">How did the last set feel?</div><div class="seg">
     ${Object.entries(EFFORT).map(([k, v]) => `<button data-act="effort" data-v="${k}" class="${se.effort === k ? 'on' : ''} ${k}">${v.short}</button>`).join('')}
+    </div></div></div>`;
+  return h;
+}
+
+function pastPresets(exId, excludeSessionId) {
+  const seen = new Map();
+  exerciseHistory(exId, excludeSessionId).forEach(h => h.sets.forEach(s => { if (s.preset && !seen.has(s.preset.toLowerCase())) seen.set(s.preset.toLowerCase(), s.preset); }));
+  return [...seen.values()];
+}
+function cardioCard(se, ex, sets, prev) {
+  const m = metricsOf(ex);
+  const s = sets[0];
+  let h = `<div class="card" data-se="${se.id}">
+    <div class="ex-head"><div class="main"><h3>${esc(ex.name)}</h3><div class="sub small">Cardio</div></div>
+    <button class="iconbtn" data-act="ex-menu" aria-label="Exercise options">⋯</button></div>
+    <div class="note${ex.notes ? '' : ' empty'}" data-act="note">${ex.notes ? '📌 ' + esc(ex.notes) : '+ Add a setup note (incline, resistance…)'}</div>
+    <div class="last">${prev ? `Last time (${fmtDate(prev.session.started_at)}): ${esc(summariseSets(prev.sets, ex))}${prev.se.effort ? ' · ' + EFFORT_CARDIO[prev.se.effort] : ''}` : 'First time logging this one'}</div>`;
+  if (!s) {
+    h += `<button class="addset" data-act="add-set">+ Log it</button>`;
+  } else {
+    const presets = pastPresets(ex.id, se.session_id);
+    h += `<div class="cardiorow${s.completed ? ' done' : ''}" data-set="${s.id}"><div class="cardio-fields">`;
+    m.forEach(k => {
+      if (k === 'preset') h += `<label class="f wide"><span>Preset programme</span><input class="input" data-f="preset" value="${esc(s.preset || '')}" placeholder="e.g. Fat burn 2" autocomplete="off" enterkeyhint="done">
+        ${presets.length ? `<div class="chips">${presets.map(p => `<button class="chip${p === s.preset ? ' on' : ''}" data-act="preset" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}</label>`;
+      if (k === 'time') h += `<label class="f"><span>Minutes</span><div class="stepper"><button data-act="t-" aria-label="Less time">−</button><input data-f="duration_min" inputmode="decimal" value="${s.duration_min ?? ''}" placeholder="min" aria-label="Minutes"><button data-act="t+" aria-label="More time">+</button></div></label>`;
+      if (k === 'distance_km') h += `<label class="f"><span>Distance km</span><div class="stepper"><button data-act="d-" aria-label="Less distance">−</button><input data-f="distance_km" inputmode="decimal" value="${s.distance_m != null && s.distance_m !== '' ? fmtKm(s.distance_m) : ''}" placeholder="km" aria-label="Distance km"><button data-act="d+" aria-label="More distance">+</button></div></label>`;
+      if (k === 'distance_m') h += `<label class="f"><span>Distance m</span><div class="stepper"><button data-act="d-" aria-label="Less distance">−</button><input data-f="distance_m" inputmode="numeric" value="${s.distance_m ?? ''}" placeholder="m" aria-label="Distance metres"><button data-act="d+" aria-label="More distance">+</button></div></label>`;
+    });
+    h += `</div><button class="tick wide" data-act="tick" aria-label="Mark done">✓ Done</button></div>`;
+  }
+  h += `<div class="effort"><div class="lbl">How hard was it?</div><div class="seg">
+    ${Object.entries(EFFORT_CARDIO).map(([k, v]) => `<button data-act="effort" data-v="${k}" class="${se.effort === k ? 'on' : ''} ${k}">${v}</button>`).join('')}
     </div></div></div>`;
   return h;
 }
@@ -333,6 +402,25 @@ function bindSessionEditor(session, isActive) {
         $('input[data-f="reps"]', row).value = v;
         refreshStats(session.id); break;
       }
+      case 't-': case 't+': {
+        const v = Math.max(0, Math.round(((Number(set.duration_min) || 0) + (btn.dataset.act === 't+' ? 1 : -1)) * 100) / 100);
+        update('sets', set.id, { duration_min: v });
+        $('input[data-f="duration_min"]', row).value = v;
+        refreshStats(session.id); break;
+      }
+      case 'd-': case 'd+': {
+        const v = Math.max(0, (Number(set.distance_m) || 0) + (btn.dataset.act === 'd+' ? 100 : -100));
+        update('sets', set.id, { distance_m: v });
+        const km = $('input[data-f="distance_km"]', row), mm = $('input[data-f="distance_m"]', row);
+        if (km) km.value = fmtKm(v); if (mm) mm.value = v;
+        break;
+      }
+      case 'preset': {
+        update('sets', set.id, { preset: btn.dataset.v });
+        $('input[data-f="preset"]', row).value = btn.dataset.v;
+        row.querySelectorAll('[data-act="preset"]').forEach(b => b.classList.toggle('on', b === btn));
+        break;
+      }
       case 'tick': {
         const done = !set.completed;
         update('sets', set.id, { completed: done });
@@ -343,6 +431,7 @@ function bindSessionEditor(session, isActive) {
       case 'add-set': {
         const sets = setsFor(se.id);
         const prev = sets[sets.length - 1];
+        if (isCardio(ex)) { insert('sets', { session_exercise_id: se.id, set_number: sets.length + 1, preset: prev?.preset ?? null, duration_min: prev?.duration_min ?? null, distance_m: prev?.distance_m ?? null, weight_kg: null, reps: null, completed: false }); rerender(); break; }
         insert('sets', { session_exercise_id: se.id, set_number: sets.length + 1, weight_kg: prev ? prev.weight_kg : (ex?.default_weight_kg ?? null), reps: prev ? prev.reps : (ex?.default_reps ?? null), completed: false });
         rerender(); break;
       }
@@ -360,15 +449,23 @@ function bindSessionEditor(session, isActive) {
     const input = e.target.closest('input[data-f]');
     if (!input) return;
     const row = input.closest('[data-set]');
+    const f = input.dataset.f;
+    if (f === 'preset') {
+      update('sets', row.dataset.set, { preset: input.value.trim() || null });
+      row.querySelectorAll('[data-act="preset"]').forEach(b => b.classList.toggle('on', b.dataset.v === input.value.trim()));
+      return;
+    }
     const raw = input.value.trim().replace(',', '.');
     let v = raw === '' ? null : Number(raw);
     if (v !== null && (isNaN(v) || v < 0)) { v = null; input.value = ''; }
-    if (input.dataset.f === 'reps' && v !== null) { v = Math.round(v); input.value = v; }
-    update('sets', row.dataset.set, { [input.dataset.f]: v });
-    fillDown(row.dataset.set, input.dataset.f, v);
+    if (f === 'reps' && v !== null) { v = Math.round(v); input.value = v; }
+    if (f === 'distance_km') { update('sets', row.dataset.set, { distance_m: v === null ? null : Math.round(v * 1000) }); return; }
+    if (f === 'distance_m' && v !== null) { v = Math.round(v); input.value = v; }
+    update('sets', row.dataset.set, { [f]: v });
+    if (f === 'weight_kg' || f === 'reps') fillDown(row.dataset.set, f, v);
     refreshStats(session.id);
   };
-  view.onfocusin = e => { if (e.target.matches('input[data-f]')) e.target.select(); };
+  view.onfocusin = e => { if (e.target.matches('input[data-f]') && e.target.dataset.f !== 'preset') e.target.select(); };
 }
 // When a weight or reps value is set, copy it down to later sets of the same exercise that are still blank.
 function fillDown(setId, field, value) {
@@ -386,12 +483,19 @@ function refreshStats(sid) {
   const a = $('#stat-sets'), b = $('#stat-vol');
   if (a) a.textContent = st.sets;
   if (b) b.textContent = fmtNum(st.volume);
+  const c = $('#stat-cardio');
+  if (c) { c.hidden = !st.cardioMin; c.textContent = `Plus ${fmtW(st.cardioMin)} min of cardio`; }
 }
 
 function addExerciseToSession(session, ex) {
   const ses = sesForSession(session.id);
   const se = insert('session_exercises', { session_id: session.id, exercise_id: ex.id, position: ses.length ? Math.max(...ses.map(x => x.position)) + 1 : 0, effort: null, notes: null });
   const prev = lastTime(ex.id, session.id);
+  if (isCardio(ex)) {
+    const p = prev && prev.sets.find(s => s.completed);
+    insert('sets', { session_exercise_id: se.id, set_number: 1, preset: p?.preset ?? null, duration_min: p?.duration_min ?? null, distance_m: p?.distance_m ?? null, weight_kg: null, reps: null, completed: false });
+    return se;
+  }
   if (prev) {
     prev.sets.filter(s => s.completed).forEach((s, i) => insert('sets', { session_exercise_id: se.id, set_number: i + 1, weight_kg: s.weight_kg, reps: s.reps, completed: false }));
   } else {
@@ -540,6 +644,10 @@ function openExerciseForm(ex, onSaved, presetName = '') {
     </div>
     <datalist id="groups">${MUSCLE_GROUPS.map(g => `<option value="${g}">`).join('')}</datalist>
     <label class="f"><span>Setup note — shown every time you do this exercise</span><textarea class="input" id="f-notes" placeholder="e.g. Seat on 4, back pad at 2, handles in the middle hole">${esc(e.notes || '')}</textarea></label>
+    <div id="f-cardio"${e.kind === 'cardio' ? '' : ' hidden'}>
+      <label class="f"><span>What to record each time</span><select class="input" id="f-track">${Object.entries(CARDIO_TRACKS).map(([k, v]) => `<option value="${k}"${trackKeyOf(e) === k ? ' selected' : ''}>${v.label}</option>`).join('')}</select></label>
+    </div>
+    <div id="f-weights"${e.kind === 'cardio' ? ' hidden' : ''}>
     <div class="sub small" style="margin-bottom:6px">Starting point for the first time you log it</div>
     <div class="grid3">
       <label class="f"><span>Sets</span><input class="input" id="f-sets" inputmode="numeric" value="${e.default_sets ?? ''}"></label>
@@ -547,17 +655,27 @@ function openExerciseForm(ex, onSaved, presetName = '') {
       <label class="f"><span>Weight kg</span><input class="input" id="f-w" inputmode="decimal" value="${e.default_weight_kg ?? ''}"></label>
     </div>
     <label class="f"><span>Weight jumps (what the + and − buttons add), kg</span><input class="input" id="f-step" inputmode="decimal" value="${e.weight_step_kg ?? ''}"></label>
+    </div>
     <button class="btn primary big" id="f-save">${isNew ? 'Add exercise' : 'Save'}</button>
     ${isNew ? '' : `<button class="btn ghost big" id="f-archive" style="margin-top:10px">${e.archived ? 'Restore to the library' : 'Archive (hide from the add list)'}</button>`}`, { full: true });
   $('[data-close]', s).onclick = closeSheet;
-  $('#f-kind', s).onchange = ev => { if (isNew) $('#f-step', s).value = ['machine', 'cable'].includes(ev.target.value) ? 5 : 2.5; };
+  $('#f-kind', s).onchange = ev => {
+    const k = ev.target.value;
+    if (isNew) $('#f-step', s).value = ['machine', 'cable'].includes(k) ? 5 : 2.5;
+    $('#f-cardio', s).hidden = k !== 'cardio'; $('#f-weights', s).hidden = k === 'cardio';
+    if (k === 'cardio' && !$('#f-group', s).value.trim()) $('#f-group', s).value = 'Cardio';
+  };
   const num = (id, int) => { const v = $(id, s).value.trim().replace(',', '.'); if (v === '') return null; const n = Number(v); return isNaN(n) ? null : int ? Math.round(n) : n; };
   $('#f-save', s).onclick = () => {
     const name = $('#f-name', s).value.trim();
     if (!name) { toast('Give it a name'); return; }
     if (exercises().some(x => x.name.toLowerCase() === name.toLowerCase() && x.id !== ex?.id)) { toast('You already have one called that'); return; }
-    const fields = {
-      name, kind: $('#f-kind', s).value, muscle_group: $('#f-group', s).value.trim() || null, notes: $('#f-notes', s).value.trim() || null,
+    const kind = $('#f-kind', s).value;
+    const fields = kind === 'cardio' ? {
+      name, kind, muscle_group: $('#f-group', s).value.trim() || 'Cardio', notes: $('#f-notes', s).value.trim() || null,
+      metrics: CARDIO_TRACKS[$('#f-track', s).value].metrics, default_sets: 1, default_reps: null, default_weight_kg: null, weight_step_kg: null,
+    } : {
+      name, kind, muscle_group: $('#f-group', s).value.trim() || null, notes: $('#f-notes', s).value.trim() || null, metrics: null,
       default_sets: num('#f-sets', true), default_reps: num('#f-reps', true), default_weight_kg: num('#f-w'), weight_step_kg: num('#f-step') || 2.5,
     };
     const saved = isNew ? insert('exercises', Object.assign(fields, { archived: false })) : update('exercises', ex.id, fields);
@@ -586,7 +704,7 @@ function renderLibrary() {
   const order = [...MUSCLE_GROUPS, ...Object.keys(byGroup).filter(g => !MUSCLE_GROUPS.includes(g))].filter(g => byGroup[g]);
   let html = `<div class="top"><h1>Exercises</h1><button class="btn primary small" id="lib-new">+ New</button></div>
     <input class="input" id="lib-q" placeholder="Search" value="${esc(libQuery)}" autocomplete="off">`;
-  if (!all.length) html += `<div class="empty-state">No exercises yet.<br><br><button class="btn" id="seed">Add 10 common machines</button></div>`;
+  if (!all.some(e => !isCardio(e))) html += `<div class="empty-state">No weights exercises yet.<br><br><button class="btn" id="seed">Add 10 common machines</button></div>`;
   order.forEach(g => {
     html += `<h2>${esc(g)}</h2><div class="list">${byGroup[g].map(e => {
       const u = usage(e.id);
@@ -616,19 +734,33 @@ function renderExercise(id) {
     if (!best || w > best.w || (w === best.w && (s.reps || 0) > best.r)) best = { w, r: s.reps || 0, at: h.session.started_at };
   }));
   hist.forEach(h => { const v = h.sets.filter(s => s.completed).reduce((a, s) => a + (Number(s.weight_kg) || 0) * (Number(s.reps) || 0), 0); if (v > bestVol) bestVol = v; });
+  let statsHtml;
+  if (isCardio(ex)) {
+    const done = hist.flatMap(h => h.sets.filter(s => s.completed));
+    const longest = Math.max(0, ...done.map(s => Number(s.duration_min) || 0));
+    const furthest = Math.max(0, ...done.map(s => Number(s.distance_m) || 0));
+    const total = done.reduce((a, s) => a + (Number(s.duration_min) || 0), 0);
+    const hasDist = metricsOf(ex).some(m => m.startsWith('distance'));
+    statsHtml = `<div class="stat"><div class="v">${hist.length}</div><div class="k">times logged</div></div>
+      <div class="stat"><div class="v">${longest ? fmtW(longest) + '<span class="small"> min</span>' : '–'}</div><div class="k">longest</div></div>
+      ${hasDist ? `<div class="stat"><div class="v">${furthest ? esc(fmtDist(furthest, ex)) : '–'}</div><div class="k">furthest</div></div>`
+        : `<div class="stat"><div class="v">${total ? fmtW(total) + '<span class="small"> min</span>' : '–'}</div><div class="k">total time</div></div>`}`;
+  } else {
+    statsHtml = `<div class="stat"><div class="v">${hist.length}</div><div class="k">times logged</div></div>
+      <div class="stat"><div class="v">${best ? fmtW(best.w) + '<span class="small"> kg</span>' : '–'}</div><div class="k">${best ? `heaviest (${best.r} reps)` : 'heaviest'}</div></div>
+      <div class="stat"><div class="v">${bestVol ? fmtNum(bestVol) : '–'}</div><div class="k">best session kg</div></div>`;
+  }
+  const effortLabel = k => isCardio(ex) ? EFFORT_CARDIO[k] : EFFORT[k].short;
   let html = `<div class="top"><div><a href="#/library" class="sub" style="text-decoration:none">‹ Exercises</a><h1>${esc(ex.name)}</h1>
     <div class="sub">${esc([ex.muscle_group, KINDS[ex.kind]].filter(Boolean).join(' · '))}${ex.archived ? ' · archived' : ''}</div></div>
     <button class="btn small" id="ex-edit">Edit</button></div>
     <div class="note${ex.notes ? '' : ' empty'}" id="ex-note">${ex.notes ? '📌 ' + esc(ex.notes) : '+ Add a setup note (seat height, pin position…)'}</div>
-    <div class="stat-row" style="margin-top:12px">
-      <div class="stat"><div class="v">${hist.length}</div><div class="k">times logged</div></div>
-      <div class="stat"><div class="v">${best ? fmtW(best.w) + '<span class="small"> kg</span>' : '–'}</div><div class="k">${best ? `heaviest (${best.r} reps)` : 'heaviest'}</div></div>
-      <div class="stat"><div class="v">${bestVol ? fmtNum(bestVol) : '–'}</div><div class="k">best session kg</div></div></div>
+    <div class="stat-row" style="margin-top:12px">${statsHtml}</div>
     <h2>History</h2>`;
   if (!hist.length) html += `<div class="empty-state">Not logged yet. Charts and progress nudges arrive in a later update.</div>`;
   else html += `<div class="list">${hist.map(h => `<a class="item" href="#/session/${h.session.id}"><div class="main">
-      <div class="row"><span class="name">${fmtDate(h.session.started_at)}</span>${h.se.effort ? `<span class="pill-effort ${h.se.effort}">${EFFORT[h.se.effort].short}</span>` : ''}</div>
-      <div class="histset">${esc(summariseSets(h.sets))}</div></div><span class="chev">›</span></a>`).join('')}</div>`;
+      <div class="row"><span class="name">${fmtDate(h.session.started_at)}</span>${h.se.effort ? `<span class="pill-effort ${h.se.effort}">${effortLabel(h.se.effort)}</span>` : ''}</div>
+      <div class="histset">${esc(summariseSets(h.sets, ex))}</div></div><span class="chev">›</span></a>`).join('')}</div>`;
   $('#view').innerHTML = html;
   $('#ex-edit').onclick = () => openExerciseForm(ex, () => rerender());
   $('#ex-note').onclick = () => openNoteEditor(ex);
@@ -753,6 +885,13 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', () =
     return;
   }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  // v1.1.0: add the three cardio machines once, for existing and new installs
+  try {
+    if (!localStorage.getItem('gym-log-seed-cardio')) {
+      const n = seedCardio(); localStorage.setItem('gym-log-seed-cardio', '1');
+      if (n) setTimeout(() => toast('Added Treadmill, Rowing machine and Stairmaster'), 600);
+    }
+  } catch (e) { /* storage unavailable: skip */ }
   if (!location.hash) location.hash = '#/session';
   render();
   setupSW();
