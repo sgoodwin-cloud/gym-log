@@ -1,6 +1,6 @@
 # Gym Tracker — Design Doc
 
-Last updated: 17 December 2026
+Last updated: 17 December 2026 (Milestone 2 complete)
 
 ## Status
 
@@ -9,7 +9,8 @@ Last updated: 17 December 2026
 - **v1.1.0** (17 Dec 2026): cardio. New exercise type Cardio with what-to-record options (time + km, time + metres, preset programme + time, time only). Treadmill, Rowing machine and Stairmaster added automatically. Cardio logs one entry per exercise (one `sets` row using `duration_min`, `distance_m`, `preset`), with Easy / Moderate / All out effort. Past Stairmaster presets show as tap-to-pick chips.
 - **v1.1.1** (17 Dec 2026): Treadmill also records speed (km/h) and incline (steps of 0.5); stored in `sets.speed_kmh` and `sets.incline`.
 - **v1.2.0** (17 Dec 2026): Milestone 2, part 1: Supabase sync. Sign in on the More tab; changes push and pull in the background; status shows on the Session tab and More tab. Both 17 Dec migrations are applied (cardio fields; sync timestamps).
-- Next: first real sync from the phone, then the `gym-weekly` skill and Sunday-night task (Milestone 2, part 2).
+- **Milestone 2 complete** (17 Dec 2026): first real sync from the phone worked and everything is in Supabase. The Gym Log Google Sheet exists (tabs `Sets` and `Sessions`, filled with the first session), the `gym-weekly` skill holds the export steps, and the "Weekly gym sheet update" scheduled task runs it on Sundays at 21:39 UK time, in the cloud (first run 20 Dec 2026). No app change, so the app stays at v1.2.0.
+- Next: use it at the gym for a few weeks; then Milestone 3 (progress views in the app).
 
 ## Code layout
 
@@ -37,7 +38,7 @@ Not in scope for now: cardio tracking, fixed routines/templates (to come later, 
 - **Auth:** Supabase email + password, signed in once on the More tab (the session persists and refreshes itself). Stuart's user is created in the Supabase dashboard and public sign-ups are off, so the app has no sign-up screen. Signing in is optional: the app works fully without it, and anyone else opening the URL only gets their own empty, unsynced copy on their own phone.
 - **Weekly job (one skill, one scheduled task):** a `gym-weekly` skill, run by a weekly scheduled task, holds all the instructions. Every week it reads the `gym` tables through the Supabase connector and refreshes a Google Sheet copy of the data (this run also counts as the activity that stops the free project pausing). It runs on Sunday night so the Sheet is current before Monday's review. It does no analysis. Stuart can also say "update my gym sheet" in any chat.
 - **Weekly progress review (from M4):** the existing `weigh-in-review` skill and its Monday ~9am task become one combined weight-and-gym review. It reads weight from the Daily Weigh-In artifact and training from the gym Sheet, writes the weight review to the Weigh-In page as now (with an exercise section), and writes the gym part to `gym.reviews` so the app shows it. No separate gym review task.
-- **Google Sheet export:** a one-way copy, rebuilt weekly. Tab `Sets`: one row per logged set (date, exercise, muscle group, set number, weight kg, reps, effort). Tab `Sessions`: one row per session (date, duration, exercises, sets, kg moved). Edits in the Sheet don't flow back to the app.
+- **Google Sheet export:** a one-way copy, rebuilt weekly (spreadsheet id `1ofJ3qY_2WgOUB6Pzmqb3C7WheA6T-_dNrMF1-rzI_HQ`). Tab `Sets` (A:M): one row per completed set of a finished session (date, exercise, type, muscle group, set, weight kg, reps, effort, duration min, distance m, preset, speed km/h, incline). Tab `Sessions` (A:F): one row per finished session (date, start, duration min, exercises, sets, weight moved kg; cardio is left out of weight moved). Soft-deleted rows are excluded. Edits in the Sheet don't flow back to the app. The exact queries live in the `gym-weekly` skill, which is the only place the steps are kept.
 
 ## Data model (schema `gym`)
 
@@ -95,10 +96,11 @@ The weekly progress review goes further: patterns across sessions, balance betwe
 
 - [x] Create the public GitHub repo `gym-log`.
 - [x] Switch on GitHub Pages (Settings → Pages → Deploy from a branch → main, / root), then Add to Home Screen from Safari.
-- [ ] Supabase → Authentication → Users → Add user → Create new user, with "Auto Confirm User" ticked.
-- [ ] Supabase → Authentication → Sign In / Providers: turn off "Allow new users to sign up".
-- [ ] Supabase → Project Settings → Data API: check `gym` is in Exposed schemas (sync says "Supabase isn't sharing the gym tables yet" if not).
-- [ ] Update the app, then sign in on the More tab.
+- [x] Supabase → Authentication → Users → Add user → Create new user, with "Auto Confirm User" ticked.
+- [x] Supabase → Authentication → Sign In / Providers: turn off "Allow new users to sign up".
+- [x] Supabase → Project Settings → Data API: check `gym` is in Exposed schemas (sync says "Supabase isn't sharing the gym tables yet" if not).
+- [x] Update the app, then sign in on the More tab.
+- [ ] Save the `gym-weekly` skill from the card in the chat that built it (the scheduled task needs it).
 
 ## Decisions log
 
@@ -108,6 +110,9 @@ The weekly progress review goes further: patterns across sessions, balance betwe
 - 17 Dec 2026: Sign-in is optional, not a gate: the app works fully without it, and data is per phone, so nobody else sees Stuart's logs.
 - 17 Dec 2026: After a pull, tidy duplicate exercise names, soft-deleting unused copies.
   - Lesson: Starter data that an app seeds on a fresh install will duplicate the user's synced data once they sign in. Seed by name and tidy unused duplicates after the first pull.
+- 17 Dec 2026: The Sheet is rebuilt by writing the new rows first and clearing leftover rows afterwards, not clear-then-write, and the export reads only finished sessions and completed sets.
+  - Lesson: When a scheduled job rebuilds an export, write the new data first and clear the leftover rows after, so a failed run leaves the old copy rather than an empty one.
+- 17 Dec 2026: One skill holds the export steps; the scheduled task only points at it.
 
 ## Gotchas to carry over
 
