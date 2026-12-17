@@ -1,4 +1,4 @@
--- NOT YET APPLIED: Supabase refused connections on 17 Dec 2026. Apply before starting Milestone 2 (sync).
+-- Applied 17 Dec 2026.
 alter table gym.exercises drop constraint if exists exercises_kind_check;
 alter table gym.exercises add constraint exercises_kind_check check (kind in ('machine','free_weight','cable','bodyweight','cardio','other'));
 alter table gym.exercises add column if not exists metrics text[]; -- cardio: any of 'time','distance_km','distance_m','speed','incline','preset'

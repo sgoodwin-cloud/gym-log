@@ -1,6 +1,6 @@
 # Gym Tracker — Design Doc
 
-Last updated: 14 December 2026
+Last updated: 17 December 2026
 
 ## Status
 
@@ -8,12 +8,12 @@ Last updated: 14 December 2026
 - **v1.0.1** (17 Dec 2026): fixes from the first gym session. Tab bar and pop-up panels no longer get stranded mid-screen after the keyboard closes; a newly added exercise scrolls into view and flashes; a weight or reps typed into one set fills down to the blank sets below it.
 - **v1.1.0** (17 Dec 2026): cardio. New exercise type Cardio with what-to-record options (time + km, time + metres, preset programme + time, time only). Treadmill, Rowing machine and Stairmaster added automatically. Cardio logs one entry per exercise (one `sets` row using `duration_min`, `distance_m`, `preset`), with Easy / Moderate / All out effort. Past Stairmaster presets show as tap-to-pick chips.
 - **v1.1.1** (17 Dec 2026): Treadmill also records speed (km/h) and incline (steps of 0.5); stored in `sets.speed_kmh` and `sets.incline`.
-- **Pending database change:** `supabase/migrations/20261217_gym_cardio_fields.sql` must be applied before Milestone 2 (Supabase refused connections when it was written).
-- Next: Milestone 2 (sync).
+- **v1.2.0** (17 Dec 2026): Milestone 2, part 1: Supabase sync. Sign in on the More tab; changes push and pull in the background; status shows on the Session tab and More tab. Both 17 Dec migrations are applied (cardio fields; sync timestamps).
+- Next: first real sync from the phone, then the `gym-weekly` skill and Sunday-night task (Milestone 2, part 2).
 
 ## Code layout
 
-No build step. `index.html`, `style.css`, `app.js` (all logic: IndexedDB store mirrored in memory, hash router, screens), `sw.js` (offline cache + update flow), `manifest.webmanifest`, `icons/`. Local records carry `_dirty: 1` and soft deletes (`deleted_at`) so Milestone 2 can push them to Supabase unchanged.
+No build step. `index.html`, `style.css`, `app.js` (all logic: IndexedDB store mirrored in memory, sync, hash router, screens), `sw.js` (offline cache + update flow), `manifest.webmanifest`, `icons/`. Local records carry `_dirty: 1` and soft deletes (`deleted_at`). `tests/sync_test.py` runs the app in headless Chrome at 390×844 against a mock Supabase that follows the live database's rules (`python3 tests/sync_test.py <repo dir> <screenshot dir>`).
 
 ## Purpose
 
@@ -34,7 +34,7 @@ Not in scope for now: cardio tracking, fixed routines/templates (to come later, 
 - **Sync store:** Supabase project `personal-projects` (eu-west-2, free plan), schema `gym`. The project is shared with any future small apps, and each one gets its own schema.
   - URL: `https://tghcswpjfumozhzkmydj.supabase.co`
   - Client key: publishable key (`sb_publishable_…`). It is safe to ship in the app because Row Level Security restricts every row to its owner.
-- **Auth:** Supabase email + password, signed in once on the phone (the session persists). New sign-ups are switched off after Stuart's account exists.
+- **Auth:** Supabase email + password, signed in once on the More tab (the session persists and refreshes itself). Stuart's user is created in the Supabase dashboard and public sign-ups are off, so the app has no sign-up screen. Signing in is optional: the app works fully without it, and anyone else opening the URL only gets their own empty, unsynced copy on their own phone.
 - **Weekly job (one skill, one scheduled task):** a `gym-weekly` skill, run by a weekly scheduled task, holds all the instructions. Every week it reads the `gym` tables through the Supabase connector and refreshes a Google Sheet copy of the data (this run also counts as the activity that stops the free project pausing). It runs on Sunday night so the Sheet is current before Monday's review. It does no analysis. Stuart can also say "update my gym sheet" in any chat.
 - **Weekly progress review (from M4):** the existing `weigh-in-review` skill and its Monday ~9am task become one combined weight-and-gym review. It reads weight from the Daily Weigh-In artifact and training from the gym Sheet, writes the weight review to the Weigh-In page as now (with an exercise section), and writes the gym part to `gym.reviews` so the app shows it. No separate gym review task.
 - **Google Sheet export:** a one-way copy, rebuilt weekly. Tab `Sets`: one row per logged set (date, exercise, muscle group, set number, weight kg, reps, effort). Tab `Sessions`: one row per session (date, duration, exercises, sets, kg moved). Edits in the Sheet don't flow back to the app.
@@ -55,12 +55,14 @@ Weights are in kg.
 
 ## Sync design
 
-- Every local change marks the record dirty with its `updated_at`.
-- When online (on app open, on `online` event, after finishing a session, and via a manual "Sync" button), the app:
-  1. pushes dirty records as upserts in dependency order (exercises → sessions → session_exercises → sets);
-  2. pulls rows changed on the server since the last successful pull (this is how reviews arrive);
-  3. resolves conflicts by last-writer-wins on `updated_at`. That's fine for a single user on one phone.
-- The app always shows sync status: "All synced", "3 changes waiting" or "Offline".
+- Every local change marks the record dirty and sets `updated_at` (the edit time, always moving forward).
+- Two timestamps on every server row: `updated_at` is the edit time from the phone and decides last-writer-wins; `synced_at` is stamped by the server (trigger `gym.sync_stamp`) whenever it receives a row, and is the phone's pull cursor. The trigger also skips any write older than the stored row, and treats a write that doesn't set `updated_at` itself (e.g. Claude editing by SQL) as an edit now.
+- Sync runs on app open, when signal returns, when the app comes back to the front (if anything is waiting or it's been 5 minutes), 20 s after edits go quiet, after finishing a session, and from "Sync now" on the More tab. With no signal it does nothing and costs nothing.
+  1. Push dirty records as upserts, parents first (exercises → sessions → session_exercises → sets), 200 per request. A record turns clean only if the server confirmed that exact edit. If the server already had a newer edit, the phone fetches and takes it. If a batch is rejected, its records are retried one by one so one bad record can't block the rest; failures stay dirty and the status says so.
+  2. Pull each table's rows with `synced_at` after that table's cursor (looking back 2 minutes so nothing committed late is missed), 1,000 per page. Newer `updated_at` wins; pulled timestamps are normalised to the phone's ISO format.
+  3. After a pull, duplicate exercise names are tidied: a copy that has never been used is soft-deleted (a fresh install adds starter machines before its first pull).
+- Cursors live in IndexedDB beside the data, so if iOS clears storage they go too, and signing in again pulls everything back.
+- Status: "All synced", "N changes waiting", "Offline", "Syncing…", "Sync problem" or "Not syncing", on the Session tab and in full on the More tab, plus a dot on the More tab when something is waiting or wrong.
 - Nothing is lost if sync fails. Records stay dirty until the server confirms them.
 
 ## Screens
@@ -92,9 +94,20 @@ The weekly progress review goes further: patterns across sessions, balance betwe
 ## Setup steps (Stuart)
 
 - [x] Create the public GitHub repo `gym-log`.
-- [ ] Switch on GitHub Pages (Settings → Pages → Deploy from a branch → main, / root), then Add to Home Screen from Safari.
-- [ ] After M2: sign up once from the app, then in Supabase → Authentication → Sign In / Providers, turn off "Allow new users to sign up".
-- [ ] If sync errors mention the schema: Supabase → Project Settings → Data API → Exposed schemas, and check that `gym` is listed (it has been added via SQL).
+- [x] Switch on GitHub Pages (Settings → Pages → Deploy from a branch → main, / root), then Add to Home Screen from Safari.
+- [ ] Supabase → Authentication → Users → Add user → Create new user, with "Auto Confirm User" ticked.
+- [ ] Supabase → Authentication → Sign In / Providers: turn off "Allow new users to sign up".
+- [ ] Supabase → Project Settings → Data API: check `gym` is in Exposed schemas (sync says "Supabase isn't sharing the gym tables yet" if not).
+- [ ] Update the app, then sign in on the More tab.
+
+## Decisions log
+
+- 17 Dec 2026: Pull by a server-stamped `synced_at`, decide conflicts by the phone's `updated_at`. The original "touch" trigger overwrote the phone's edit time with the server's, which breaks last-writer-wins.
+  - Lesson: In offline-first sync, keep two timestamps: the client's edit time decides conflicts, and a server-stamped received time is the pull cursor. Never let a server trigger overwrite the client's edit time.
+- 17 Dec 2026: No sign-up screen. Stuart's user is made in the Supabase dashboard (auto-confirmed) and public sign-ups are off. Simpler and safer than a sign-up flow with email confirmation for a one-person app.
+- 17 Dec 2026: Sign-in is optional, not a gate: the app works fully without it, and data is per phone, so nobody else sees Stuart's logs.
+- 17 Dec 2026: After a pull, tidy duplicate exercise names, soft-deleting unused copies.
+  - Lesson: Starter data that an app seeds on a fresh install will duplicate the user's synced data once they sign in. Seed by name and tidy unused duplicates after the first pull.
 
 ## Gotchas to carry over
 

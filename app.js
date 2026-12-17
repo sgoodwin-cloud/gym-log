@@ -1,7 +1,7 @@
-/* Gym Log — offline-first gym tracker. Milestone 1: local logging only (no sync yet). */
+/* Gym Log — offline-first gym tracker, synced to Supabase when there's signal. */
 'use strict';
 
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.2.0';
 const TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews'];
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body', 'Cardio'];
 const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', cardio: 'Cardio', other: 'Other' };
@@ -54,11 +54,17 @@ function getAll(store) {
     r.onerror = () => reject(r.error);
   });
 }
+const meta = new Map(); // sync cursors etc. Kept in IndexedDB so they're cleared together with the data.
 async function loadAll() {
   for (const t of TABLES) {
     const rows = await getAll(t);
     rows.forEach(r => state[t].set(r.id, r));
   }
+  (await getAll('meta')).forEach(m => meta.set(m.key, m.value));
+}
+function setMeta(key, value) {
+  meta.set(key, value);
+  try { idb.transaction('meta', 'readwrite').objectStore('meta').put({ key, value }); } catch (e) { /* ignore */ }
 }
 function persist(table, rec) {
   try {
@@ -76,17 +82,262 @@ function insert(table, fields) {
   const rec = Object.assign({ id: uuid(), created_at: t, updated_at: t, deleted_at: null, _dirty: 1 }, fields);
   state[table].set(rec.id, rec);
   persist(table, rec);
+  syncAfterEdit();
   return rec;
 }
 function update(table, id, fields) {
   const rec = state[table].get(id);
   if (!rec) return null;
-  Object.assign(rec, fields, { updated_at: nowISO(), _dirty: 1 });
+  // Edit time must always move forward, or the server would treat this edit as older than the last one.
+  let t = nowISO();
+  if (rec.updated_at && Date.parse(t) <= Date.parse(rec.updated_at)) t = new Date(Date.parse(rec.updated_at) + 1).toISOString();
+  Object.assign(rec, fields, { updated_at: t, _dirty: 1 });
   persist(table, rec);
+  syncAfterEdit();
   return rec;
 }
 const remove = (table, id) => update(table, id, { deleted_at: nowISO() });
 const live = table => [...state[table].values()].filter(r => !r.deleted_at);
+
+/* ---------- Sync with Supabase (schema gym in the personal-projects project) ----------
+   The phone stays the source of truth: logging never waits on the network.
+   1. Push dirty records (parents first) as upserts. The server keeps whichever edit is newer by updated_at.
+   2. Pull rows the server received since the last pull (by synced_at, the server's clock).
+   3. Merge: the newer updated_at wins. A record only turns clean once the server has confirmed that exact edit. */
+const SB_URL = 'https://tghcswpjfumozhzkmydj.supabase.co';
+const SB_KEY = 'sb_publishable_tf375w2WljNuuKg0uyQIkQ_MUpS_Olz'; // publishable: safe in the app, Row Level Security guards the rows
+const PUSH_ORDER = ['exercises', 'sessions', 'session_exercises', 'sets'];
+const TS = ['created_at', 'updated_at', 'deleted_at', 'started_at', 'ended_at', 'synced_at'];
+const COLS = {
+  exercises: ['id', 'name', 'kind', 'muscle_group', 'notes', 'default_sets', 'default_reps', 'default_weight_kg', 'weight_step_kg', 'archived', 'metrics', 'created_at', 'updated_at', 'deleted_at'],
+  sessions: ['id', 'started_at', 'ended_at', 'notes', 'created_at', 'updated_at', 'deleted_at'],
+  session_exercises: ['id', 'session_id', 'exercise_id', 'position', 'effort', 'notes', 'created_at', 'updated_at', 'deleted_at'],
+  sets: ['id', 'session_exercise_id', 'set_number', 'weight_kg', 'reps', 'completed', 'duration_min', 'distance_m', 'preset', 'speed_kmh', 'incline', 'created_at', 'updated_at', 'deleted_at'],
+};
+const NOT_NULL = { archived: false, completed: false, position: 0, kind: 'other', set_number: 1 };
+const INTS = ['default_sets', 'default_reps', 'reps', 'position', 'set_number'];
+const sync = { busy: false, again: false, error: null, failedRows: 0, lastOk: null, timer: null };
+
+class SyncError extends Error { constructor(msg, kind) { super(msg); this.kind = kind; } }
+
+function getAuth() { try { return JSON.parse(localStorage.getItem('gym-log-auth') || 'null'); } catch (e) { return null; } }
+function setAuth(a) { try { a ? localStorage.setItem('gym-log-auth', JSON.stringify(a)) : localStorage.removeItem('gym-log-auth'); } catch (e) { /* ignore */ } }
+function saveTokens(r) {
+  const prev = getAuth() || {};
+  setAuth({ access_token: r.access_token, refresh_token: r.refresh_token, expires_at: r.expires_at || Math.floor(Date.now() / 1000) + (r.expires_in || 3600),
+    email: r.user?.email || prev.email, user_id: r.user?.id || prev.user_id });
+}
+
+async function sbFetch(path, { method = 'GET', body, headers = {}, token } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  let res;
+  try {
+    res = await fetch(SB_URL + path, { method, signal: ctrl.signal, body: body === undefined ? undefined : JSON.stringify(body),
+      headers: Object.assign({ apikey: SB_KEY, 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}, headers) });
+  } catch (e) {
+    throw new SyncError('Couldn’t reach the server', 'network');
+  } finally { clearTimeout(timer); }
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+  if (!res.ok) {
+    const code = data && (data.code || data.error_code || data.error);
+    const msg = data && (data.message || data.msg || data.error_description) || `Server error ${res.status}`;
+    const err = new SyncError(msg, res.status === 401 || code === 'PGRST301' || code === 'PGRST303' ? 'auth' : 'server');
+    err.status = res.status; err.code = code;
+    throw err;
+  }
+  return data;
+}
+
+async function signIn(email, password) {
+  const r = await sbFetch('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } });
+  saveTokens(r);
+}
+let refreshing = null;
+async function accessToken({ force = false } = {}) {
+  const a = getAuth();
+  if (!a) throw new SyncError('Not signed in', 'signedout');
+  if (!force && a.expires_at - 60 > Date.now() / 1000) return a.access_token;
+  if (!refreshing) refreshing = (async () => {
+    try {
+      const r = await sbFetch('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: a.refresh_token } });
+      saveTokens(r);
+      return r.access_token;
+    } catch (e) {
+      if (e.kind === 'server' && (e.status === 400 || e.status === 401)) { setAuth(Object.assign(a, { expired: true })); throw new SyncError('Signed out — please sign in again', 'signedout'); }
+      throw e;
+    } finally { refreshing = null; }
+  })();
+  return refreshing;
+}
+async function api(path, opts = {}) {
+  const read = (opts.method || 'GET') === 'GET';
+  const headers = Object.assign({ [read ? 'Accept-Profile' : 'Content-Profile']: 'gym' }, opts.headers || {});
+  try {
+    return await sbFetch(path, Object.assign({}, opts, { headers, token: await accessToken() }));
+  } catch (e) {
+    if (e.kind !== 'auth') throw e;
+    return sbFetch(path, Object.assign({}, opts, { headers, token: await accessToken({ force: true }) })); // token expired early: refresh once
+  }
+}
+
+function toRow(table, rec) {
+  const row = {};
+  COLS[table].forEach(c => {
+    let v = rec[c];
+    if (v === undefined || v === '') v = null;
+    if (v === null && c in NOT_NULL) v = NOT_NULL[c];
+    if (v !== null && INTS.includes(c)) v = Math.round(Number(v));
+    row[c] = v;
+  });
+  if (!row.created_at) row.created_at = row.updated_at || nowISO();
+  if (!row.updated_at) row.updated_at = row.created_at;
+  return row;
+}
+// Bring a server row into the phone's store. The newer updated_at wins unless force is set.
+function mergeRow(table, row, force) {
+  const r = Object.assign({}, row);
+  TS.forEach(k => { if (r[k]) r[k] = new Date(r[k]).toISOString(); });
+  const cur = state[table].get(r.id);
+  if (cur && !force && Date.parse(cur.updated_at || 0) >= Date.parse(r.updated_at)) return false;
+  r._dirty = 0;
+  state[table].set(r.id, r);
+  persist(table, r);
+  return true;
+}
+const dirtyCount = () => PUSH_ORDER.reduce((n, t) => n + [...state[t].values()].filter(r => r._dirty).length, 0);
+
+async function pushTable(table) {
+  const dirty = [...state[table].values()].filter(r => r._dirty);
+  let failed = 0;
+  for (let i = 0; i < dirty.length; i += 200) {
+    const batch = dirty.slice(i, i + 200).map(r => toRow(table, r));
+    const skipped = [];
+    const send = async rows => {
+      const written = await api(`/rest/v1/${table}?on_conflict=id&select=id,updated_at`, { method: 'POST', body: rows,
+        headers: { Prefer: 'resolution=merge-duplicates,return=representation' } });
+      const ok = new Set((written || []).map(w => w.id));
+      rows.forEach(row => {
+        const cur = state[table].get(row.id);
+        if (ok.has(row.id)) { if (cur && cur.updated_at === row.updated_at) { cur._dirty = 0; persist(table, cur); } }
+        else skipped.push(row.id); // the server already had a newer edit
+      });
+    };
+    try { await send(batch); }
+    catch (e) {
+      if (e.kind !== 'server') throw e;
+      if (e.code === 'PGRST106' || e.code === 'PGRST205') throw new SyncError('Supabase isn’t sharing the gym tables yet (Data API settings)', 'server');
+      // One bad record shouldn't block the rest: send them one at a time and leave any failures dirty for next time.
+      for (const row of batch) {
+        try { await send([row]); } catch (e2) { if (e2.kind !== 'server') throw e2; failed++; console.warn('Sync rejected', table, row.id, e2.message); }
+      }
+    }
+    if (skipped.length) {
+      const rows = await api(`/rest/v1/${table}?select=*&id=in.(${skipped.join(',')})`);
+      (rows || []).forEach(r => mergeRow(table, r, true));
+    }
+  }
+  return failed;
+}
+async function pullTable(table) {
+  let cursor = meta.get('pull:' + table) || '1970-01-01T00:00:00.000Z';
+  // Look back 2 minutes past the cursor so a row committed slightly late is never missed. Repeats merge harmlessly.
+  const since = new Date(Date.parse(cursor) - 120000).toISOString();
+  let changed = 0, offset = 0;
+  for (;;) {
+    const rows = await api(`/rest/v1/${table}?select=*&synced_at=gt.${encodeURIComponent(since)}&order=synced_at.asc,id.asc&limit=1000&offset=${offset}`);
+    (rows || []).forEach(r => { if (mergeRow(table, r)) changed++; if (Date.parse(r.synced_at) > Date.parse(cursor)) cursor = new Date(r.synced_at).toISOString(); });
+    if (!rows || rows.length < 1000) break;
+    offset += 1000;
+  }
+  setMeta('pull:' + table, cursor);
+  return changed;
+}
+
+async function syncNow({ manual = false } = {}) {
+  clearTimeout(sync.timer);
+  if (!getAuth() || getAuth().expired) { if (manual) toast('Sign in first'); updateSyncUI(); return; }
+  if (!navigator.onLine) { if (manual) toast('No signal — your changes are safe on this phone'); updateSyncUI(); return; }
+  if (sync.busy) { sync.again = true; return; }
+  sync.busy = true; updateSyncUI();
+  let changed = 0;
+  try {
+    let failed = 0;
+    for (const t of PUSH_ORDER) failed += await pushTable(t);
+    for (const t of TABLES) changed += await pullTable(t);
+    if (changed && dedupeExercises()) { changed++; for (const t of PUSH_ORDER) failed += await pushTable(t); }
+    sync.failedRows = failed;
+    sync.error = failed ? `${failed} change${failed === 1 ? '' : 's'} couldn’t upload` : null;
+    sync.lastOk = nowISO(); setMeta('lastSync', sync.lastOk);
+    if (manual) toast(failed ? sync.error : 'All synced');
+  } catch (e) {
+    sync.error = e.message || 'Sync failed';
+    if (e.kind === 'network') sync.error = 'Couldn’t reach the server';
+    if (manual) toast(sync.error);
+  } finally {
+    sync.busy = false;
+    updateSyncUI();
+    if (changed) refreshAfterPull();
+    if (sync.again) { sync.again = false; syncSoon(1000); }
+  }
+}
+// A fresh install adds starter exercises before its first pull, so the same name can arrive twice.
+// Keep the one with history (or the oldest) and soft-delete copies that were never used.
+function dedupeExercises() {
+  const used = new Set(live('session_exercises').map(se => se.exercise_id));
+  const byName = new Map();
+  live('exercises').forEach(e => { const k = e.name.trim().toLowerCase(); byName.set(k, [...(byName.get(k) || []), e]); });
+  let n = 0;
+  byName.forEach(list => {
+    if (list.length < 2) return;
+    list.sort((a, b) => (used.has(b.id) - used.has(a.id)) || (a.created_at || '').localeCompare(b.created_at || ''));
+    list.slice(1).filter(e => !used.has(e.id)).forEach(e => { remove('exercises', e.id); n++; });
+  });
+  return n;
+}
+function syncSoon(ms = 1500) { clearTimeout(sync.timer); sync.timer = setTimeout(() => syncNow(), ms); }
+// After an edit, sync once things go quiet (not on every tap). With no signal this does nothing.
+function syncAfterEdit() { updateSyncUI(); if (getAuth() && navigator.onLine) syncSoon(20000); }
+// Don't redraw under someone who is typing or has a pop-up open.
+function refreshAfterPull() {
+  const a = document.activeElement;
+  if ((a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) || $('#sheet-root').children.length) return;
+  rerender();
+}
+
+function syncStatus() {
+  const n = dirtyCount(), a = getAuth();
+  const waiting = `${n} change${n === 1 ? '' : 's'} waiting`;
+  if (!a) return { tone: 'off', text: 'Not syncing', detail: n ? `${waiting} · sign in to back them up` : 'Sign in to back up your data' };
+  if (a.expired) return { tone: 'bad', text: 'Sign in again', detail: n ? waiting : 'Your sign-in has run out' };
+  if (sync.busy) return { tone: 'busy', text: 'Syncing…', detail: n ? waiting : '' };
+  if (!navigator.onLine) return { tone: 'wait', text: 'Offline', detail: n ? `${waiting} · saved on this phone` : 'Everything is saved on this phone' };
+  if (sync.error) return { tone: 'bad', text: 'Sync problem', detail: sync.error + (n && !sync.failedRows ? ` · ${waiting}` : sync.failedRows ? ' · it’ll keep trying' : '') };
+  if (n) return { tone: 'wait', text: waiting, detail: 'They’ll upload shortly' };
+  return { tone: 'ok', text: 'All synced', detail: sync.lastOk ? `Last synced ${daysAgo(sync.lastOk) === 'today' ? fmtTime(sync.lastOk) : fmtDate(sync.lastOk)}` : '' };
+}
+function syncCardHtml() {
+  const s = syncStatus();
+  return `<div class="sync-state" data-tone="${s.tone}"><div class="lead">${esc(s.text)}</div>${s.detail ? `<div class="sub small" style="margin-top:4px">${esc(s.detail)}</div>` : ''}</div>`;
+}
+const syncLineHtml = () => { const s = syncStatus(); return `<a class="sync-line" id="sync-line" href="#/more" data-tone="${s.tone}"><span>${esc(s.text)}</span></a>`; };
+function updateSyncUI() {
+  const s = syncStatus();
+  const dot = $('#tabs [data-tab="more"] .ti');
+  if (dot) dot.dataset.sync = s.tone;
+  const line = $('#sync-line');
+  if (line) { line.dataset.tone = s.tone; line.querySelector('span').textContent = s.text; }
+  const card = $('#sync-card');
+  if (card) card.innerHTML = syncCardHtml();
+}
+window.addEventListener('online', () => { updateSyncUI(); syncSoon(500); });
+window.addEventListener('offline', updateSyncUI);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (dirtyCount() || !sync.lastOk || Date.now() - Date.parse(sync.lastOk) > 5 * 60000) syncSoon(800);
+});
 
 /* ---------- Queries ---------- */
 const exercises = () => live('exercises').sort((a, b) => a.name.localeCompare(b.name));
@@ -218,7 +469,7 @@ function renderSessionTab() {
   const active = activeSession();
   if (active) return renderSessionEditor(active, true);
   const last = sessionsDesc().find(s => s.ended_at);
-  let html = `<div class="top"><div><h1>Gym Log</h1><div class="sub">${fmtDateYear(nowISO())}</div></div></div>
+  let html = `<div class="top"><div><h1>Gym Log</h1><div class="sub">${fmtDateYear(nowISO())}</div>${syncLineHtml()}</div></div>
     <button class="btn primary big" id="start" style="margin-top:14px">Start session</button>`;
   if (last) {
     const st = sessionStats(last.id);
@@ -288,7 +539,7 @@ function renderSessionEditor(session, isActive) {
   const st = sessionStats(session.id);
   let html = '';
   if (isActive) {
-    html += `<div class="top"><div><h1>Session</h1><div class="sub">Started ${fmtTime(session.started_at)} · <span id="elapsed">${fmtDur(Date.now() - new Date(session.started_at))}</span></div></div>
+    html += `<div class="top"><div><h1>Session</h1><div class="sub">Started ${fmtTime(session.started_at)} · <span id="elapsed">${fmtDur(Date.now() - new Date(session.started_at))}</span></div>${syncLineHtml()}</div>
       <button class="iconbtn" id="sess-menu" aria-label="Session options">⋯</button></div>`;
     const hours = (Date.now() - new Date(session.started_at)) / 3600000;
     if (hours > 5) html += `<div class="banner">This session started ${fmtDur(Date.now() - new Date(session.started_at))} ago. Forgot to finish it?
@@ -633,6 +884,7 @@ async function finishSession(session) {
   update('sessions', session.id, { ended_at: nowISO() });
   toast('Session saved');
   location.hash = '#/session/' + session.id;
+  syncSoon(1500);
 }
 function autoFinish(session) {
   let last = session.started_at;
@@ -807,20 +1059,53 @@ function renderHistory() {
 /* ---------- More ---------- */
 async function renderMore() {
   const counts = { exercises: live('exercises').length, sessions: live('sessions').filter(s => s.ended_at).length, sets: live('sets').length };
-  const dirty = TABLES.reduce((n, t) => n + [...state[t].values()].filter(r => r._dirty).length, 0);
+  const a = getAuth();
+  const signedIn = a && !a.expired;
   $('#view').innerHTML = `<div class="top"><h1>More</h1></div>
-    <h2>Sync</h2><div class="card"><div><strong>Not syncing yet</strong></div>
-      <div class="sub small" style="margin-top:4px">Everything is saved on this phone and works with no signal. Syncing to your online backup arrives in the next update. ${dirty} change${dirty === 1 ? '' : 's'} will be uploaded then.</div></div>
+    <h2>Sync</h2><div class="card"><div id="sync-card">${syncCardHtml()}</div>
+      ${signedIn ? `<div class="sub small" style="margin-top:8px">Signed in as ${esc(a.email || '')}</div>
+        <div class="row" style="margin-top:12px"><button class="btn small" id="sync-now">Sync now</button><button class="btn small ghost" id="sign-out">Sign out</button></div>`
+      : `<form id="sign-in" style="margin-top:12px" autocomplete="on">
+        <label class="f"><span>Email</span><input class="input" id="si-email" type="email" autocomplete="username" autocapitalize="off" value="${esc(a?.email || '')}"></label>
+        <label class="f"><span>Password</span><input class="input" id="si-pass" type="password" autocomplete="current-password"></label>
+        <button class="btn primary" id="si-go" type="submit" style="width:100%">Sign in</button>
+        <div class="sub small" style="margin-top:8px">Your logs stay on this phone either way. Signing in also backs them up online.</div></form>`}
+    </div>
     <h2>Your data</h2><div class="card"><div class="sub small">${counts.exercises} exercises · ${counts.sessions} sessions · ${counts.sets} sets</div>
       <div class="sub small" id="persist" style="margin-top:4px"></div>
       <div class="row" style="margin-top:12px"><button class="btn small" id="export">Export backup</button><button class="btn small ghost" id="import">Restore from backup</button></div>
       <input type="file" id="import-file" accept="application/json,.json" hidden></div>
-    <h2>About</h2><div class="card sub small">Gym Log v${APP_VERSION}<br>Exercises, sessions and setup notes. Progress charts and Claude reviews are coming in later updates.
+    <h2>About</h2><div class="card sub small">Gym Log v${APP_VERSION}<br>Exercises, sessions, setup notes and sync. Progress charts and Claude reviews are coming in later updates.
       <div style="margin-top:10px"><button class="btn small ghost" id="check-update">Check for update</button></div></div>`;
   if (navigator.storage && navigator.storage.persisted) {
     const p = await navigator.storage.persisted();
-    const el = $('#persist'); if (el) el.textContent = p ? 'Storage is marked as permanent on this device.' : 'Your phone may clear this app’s storage if it goes unused for weeks. Export a backup now and then until sync arrives.';
+    const el = $('#persist'); if (el) el.textContent = p ? 'Storage is marked as permanent on this device.'
+      : signedIn ? 'Your phone may clear this app’s storage if it goes unused for weeks. Sign in again and everything comes back from your backup.'
+      : 'Your phone may clear this app’s storage if it goes unused for weeks. Sign in to sync, or export a backup now and then.';
   }
+  const form = $('#sign-in');
+  if (form) form.onsubmit = async e => {
+    e.preventDefault();
+    const email = $('#si-email').value.trim(), pass = $('#si-pass').value;
+    if (!email || !pass) { toast('Enter your email and password'); return; }
+    if (!navigator.onLine) { toast('No signal — sign in when you’re online'); return; }
+    const btn = $('#si-go'); btn.disabled = true; btn.textContent = 'Signing in…';
+    try {
+      await signIn(email, pass);
+      sync.error = null;
+      document.activeElement && document.activeElement.blur();
+      toast('Signed in'); rerender(); syncNow();
+    } catch (err) {
+      btn.disabled = false; btn.textContent = 'Sign in';
+      toast(err.kind === 'network' ? 'Couldn’t reach the server — try again' : /invalid/i.test(err.message) ? 'Email or password not recognised' : err.message);
+    }
+  };
+  const sn = $('#sync-now'); if (sn) sn.onclick = () => syncNow({ manual: true });
+  const so = $('#sign-out'); if (so) so.onclick = async () => {
+    const n = dirtyCount();
+    if (!(await confirmSheet('Sign out?', `Everything stays on this phone.${n ? ` ${n} change${n === 1 ? '' : 's'} haven’t uploaded yet; they’ll go up when you sign in again.` : ''}`, 'Sign out'))) return;
+    setAuth(null); sync.error = null; rerender(); updateSyncUI();
+  };
   $('#export').onclick = exportData;
   $('#import').onclick = () => $('#import-file').click();
   $('#import-file').onchange = e => importData(e.target.files[0]);
@@ -910,7 +1195,10 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', () =
       localStorage.setItem('gym-log-treadmill-v2', '1');
     }
   } catch (e) { /* storage unavailable: skip */ }
+  sync.lastOk = meta.get('lastSync') || null;
   if (!location.hash) location.hash = '#/session';
   render();
+  updateSyncUI();
   setupSW();
+  syncSoon(1500);
 })();

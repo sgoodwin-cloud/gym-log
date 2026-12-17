@@ -163,3 +163,18 @@ textarea.input { min-height: 90px; resize: vertical; }
 .tick.wide { width: 100%; font-size: 17px; font-weight: 700; }
 .cardiorow.done .tick { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .cardiorow.done .stepper { background: var(--done); }
+
+/* Sync status */
+.sync-line { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); text-decoration: none; margin-top: 4px; }
+.sync-line::before, .sync-state .lead::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+[data-tone="ok"]::before, [data-tone="ok"] .lead::before { background: var(--accent); }
+[data-tone="wait"]::before, [data-tone="wait"] .lead::before { background: var(--warn); }
+[data-tone="bad"]::before, [data-tone="bad"] .lead::before { background: var(--danger); }
+[data-tone="busy"]::before, [data-tone="busy"] .lead::before { background: var(--accent); animation: pulse 1s infinite alternate; }
+.sync-state .lead { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+#tabs a .ti { position: relative; }
+#tabs a .ti[data-sync="wait"]::after, #tabs a .ti[data-sync="bad"]::after {
+  content: ""; position: absolute; top: 1px; right: -7px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn);
+}
+#tabs a .ti[data-sync="bad"]::after { background: var(--danger); }
+@keyframes pulse { from { opacity: 0.35; } }

@@ -1,5 +1,5 @@
 // Bump CACHE on every release, or phones keep the old app.
-const CACHE = 'gym-log-v1.1.1';
+const CACHE = 'gym-log-v1.2.0';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
