@@ -1,18 +1,19 @@
 /* Gym Log — offline-first gym tracker. Milestone 1: local logging only (no sync yet). */
 'use strict';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 const TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews'];
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body', 'Cardio'];
 const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', cardio: 'Cardio', other: 'Other' };
 // What a cardio exercise records. Distances are always stored in metres (sets.distance_m).
 const CARDIO_TRACKS = {
+  treadmill: { label: 'Time, distance (km), speed and incline', metrics: ['time', 'distance_km', 'speed', 'incline'] },
   time_km: { label: 'Time and distance (km)', metrics: ['time', 'distance_km'] },
   time_m: { label: 'Time and distance (metres)', metrics: ['time', 'distance_m'] },
   preset_time: { label: 'Preset programme and time', metrics: ['preset', 'time'] },
   time: { label: 'Time only', metrics: ['time'] },
 };
-const CARDIO_STARTER = [['Treadmill', ['time', 'distance_km']], ['Rowing machine', ['time', 'distance_m']], ['Stairmaster', ['preset', 'time']]];
+const CARDIO_STARTER = [['Treadmill', ['time', 'distance_km', 'speed', 'incline']], ['Rowing machine', ['time', 'distance_m']], ['Stairmaster', ['preset', 'time']]];
 const EFFORT_CARDIO = { easy: 'Easy', moderate: 'Moderate', max: 'All out' };
 const isCardio = ex => !!ex && ex.kind === 'cardio';
 const metricsOf = ex => (ex && ex.metrics && ex.metrics.length) ? ex.metrics : ['time', 'distance_km'];
@@ -142,7 +143,9 @@ function fmtDist(m, ex) {
 function summariseCardio(sets, ex) {
   const done = sets.filter(s => s.completed);
   if (!done.length) return 'Not ticked';
-  return done.map(s => [s.preset, s.duration_min != null && s.duration_min !== '' ? `${fmtW(s.duration_min)} min` : null, fmtDist(s.distance_m, ex)].filter(Boolean).join(' · ') || 'Done').join(', ');
+  const has = v => v !== null && v !== undefined && v !== '';
+  return done.map(s => [s.preset, has(s.duration_min) ? `${fmtW(s.duration_min)} min` : null, fmtDist(s.distance_m, ex),
+    has(s.speed_kmh) ? `${fmtW(s.speed_kmh)} km/h` : null, has(s.incline) ? `incline ${fmtW(s.incline)}` : null].filter(Boolean).join(' · ') || 'Done').join(', ');
 }
 function summariseSets(sets, ex) {
   if (isCardio(ex)) return summariseCardio(sets, ex);
@@ -359,6 +362,8 @@ function cardioCard(se, ex, sets, prev) {
         ${presets.length ? `<div class="chips">${presets.map(p => `<button class="chip${p === s.preset ? ' on' : ''}" data-act="preset" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}</label>`;
       if (k === 'time') h += `<label class="f"><span>Minutes</span><div class="stepper"><button data-act="t-" aria-label="Less time">−</button><input data-f="duration_min" inputmode="decimal" value="${s.duration_min ?? ''}" placeholder="min" aria-label="Minutes"><button data-act="t+" aria-label="More time">+</button></div></label>`;
       if (k === 'distance_km') h += `<label class="f"><span>Distance km</span><div class="stepper"><button data-act="d-" aria-label="Less distance">−</button><input data-f="distance_km" inputmode="decimal" value="${s.distance_m != null && s.distance_m !== '' ? fmtKm(s.distance_m) : ''}" placeholder="km" aria-label="Distance km"><button data-act="d+" aria-label="More distance">+</button></div></label>`;
+      if (k === 'speed') h += `<label class="f"><span>Speed km/h</span><div class="stepper"><button data-act="s-" aria-label="Slower">−</button><input data-f="speed_kmh" inputmode="decimal" value="${s.speed_kmh ?? ''}" placeholder="km/h" aria-label="Speed km/h"><button data-act="s+" aria-label="Faster">+</button></div></label>`;
+      if (k === 'incline') h += `<label class="f"><span>Incline</span><div class="stepper"><button data-act="i-" aria-label="Less incline">−</button><input data-f="incline" inputmode="decimal" value="${s.incline ?? ''}" placeholder="level" aria-label="Incline"><button data-act="i+" aria-label="More incline">+</button></div></label>`;
       if (k === 'distance_m') h += `<label class="f"><span>Distance m</span><div class="stepper"><button data-act="d-" aria-label="Less distance">−</button><input data-f="distance_m" inputmode="numeric" value="${s.distance_m ?? ''}" placeholder="m" aria-label="Distance metres"><button data-act="d+" aria-label="More distance">+</button></div></label>`;
     });
     h += `</div><button class="tick wide" data-act="tick" aria-label="Mark done">✓ Done</button></div>`;
@@ -415,6 +420,13 @@ function bindSessionEditor(session, isActive) {
         if (km) km.value = fmtKm(v); if (mm) mm.value = v;
         break;
       }
+      case 's-': case 's+': case 'i-': case 'i+': {
+        const f = btn.dataset.act[0] === 's' ? 'speed_kmh' : 'incline';
+        const v = Math.max(0, Math.round(((Number(set[f]) || 0) + (btn.dataset.act[1] === '+' ? 0.5 : -0.5)) * 10) / 10);
+        update('sets', set.id, { [f]: v });
+        $(`input[data-f="${f}"]`, row).value = v;
+        break;
+      }
       case 'preset': {
         update('sets', set.id, { preset: btn.dataset.v });
         $('input[data-f="preset"]', row).value = btn.dataset.v;
@@ -431,7 +443,7 @@ function bindSessionEditor(session, isActive) {
       case 'add-set': {
         const sets = setsFor(se.id);
         const prev = sets[sets.length - 1];
-        if (isCardio(ex)) { insert('sets', { session_exercise_id: se.id, set_number: sets.length + 1, preset: prev?.preset ?? null, duration_min: prev?.duration_min ?? null, distance_m: prev?.distance_m ?? null, weight_kg: null, reps: null, completed: false }); rerender(); break; }
+        if (isCardio(ex)) { insert('sets', { session_exercise_id: se.id, set_number: sets.length + 1, preset: prev?.preset ?? null, duration_min: prev?.duration_min ?? null, distance_m: prev?.distance_m ?? null, speed_kmh: prev?.speed_kmh ?? null, incline: prev?.incline ?? null, weight_kg: null, reps: null, completed: false }); rerender(); break; }
         insert('sets', { session_exercise_id: se.id, set_number: sets.length + 1, weight_kg: prev ? prev.weight_kg : (ex?.default_weight_kg ?? null), reps: prev ? prev.reps : (ex?.default_reps ?? null), completed: false });
         rerender(); break;
       }
@@ -493,7 +505,7 @@ function addExerciseToSession(session, ex) {
   const prev = lastTime(ex.id, session.id);
   if (isCardio(ex)) {
     const p = prev && prev.sets.find(s => s.completed);
-    insert('sets', { session_exercise_id: se.id, set_number: 1, preset: p?.preset ?? null, duration_min: p?.duration_min ?? null, distance_m: p?.distance_m ?? null, weight_kg: null, reps: null, completed: false });
+    insert('sets', { session_exercise_id: se.id, set_number: 1, preset: p?.preset ?? null, duration_min: p?.duration_min ?? null, distance_m: p?.distance_m ?? null, speed_kmh: p?.speed_kmh ?? null, incline: p?.incline ?? null, weight_kg: null, reps: null, completed: false });
     return se;
   }
   if (prev) {
@@ -890,6 +902,12 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', () =
     if (!localStorage.getItem('gym-log-seed-cardio')) {
       const n = seedCardio(); localStorage.setItem('gym-log-seed-cardio', '1');
       if (n) setTimeout(() => toast('Added Treadmill, Rowing machine and Stairmaster'), 600);
+    }
+    // v1.1.1: Treadmill also records speed and incline
+    if (!localStorage.getItem('gym-log-treadmill-v2')) {
+      exercises().filter(e => e.name.toLowerCase() === 'treadmill' && isCardio(e) && metricsOf(e).join() === 'time,distance_km')
+        .forEach(e => update('exercises', e.id, { metrics: CARDIO_TRACKS.treadmill.metrics }));
+      localStorage.setItem('gym-log-treadmill-v2', '1');
     }
   } catch (e) { /* storage unavailable: skip */ }
   if (!location.hash) location.hash = '#/session';
