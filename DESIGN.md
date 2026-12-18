@@ -1,6 +1,6 @@
 # Gym Tracker — Design Doc
 
-Last updated: 18 December 2026 (v1.3.0, Milestone 3 progress views)
+Last updated: 18 December 2026 (v1.3.1, honest update check)
 
 ## Status
 
@@ -12,6 +12,7 @@ Last updated: 18 December 2026 (v1.3.0, Milestone 3 progress views)
 - **Milestone 2 complete** (17 Dec 2026): first real sync from the phone worked and everything is in Supabase. The Gym Log Google Sheet exists (tabs `Sets` and `Sessions`, filled with the first session), the `gym-weekly` skill holds the export steps, and the "Weekly gym sheet update" scheduled task runs it on Sundays at 21:39 UK time, in the cloud (first run 20 Dec 2026). No app change, so the app stays at v1.2.0.
 - **v1.2.1** (18 Dec 2026): new look, "Ember", chosen from six directions built on Sanzo Wada palettes (combination 166: Grenadine Pink #f48067, Naples Yellow #fbe6a0, Deep Slate Green #112f2c). Dark theme for evening sessions: surfaces are tuned shades of the deep green (bg #0c2421, panel #123430, panel2 #1b4540), coral is the accent, Naples Yellow is the highlight (notes, banners), sync OK is green so it never reads like an error. New coral barbell icons; theme colour updated. No behaviour changes.
 - **v1.3.0** (18 Dec 2026): Milestone 3, progress views. Exercise screen: a small chart of the last 12 sessions (top weight as a line with kg moved as faint bars; best reps for bodyweight; distance or time for cardio), the progression nudge and a neutral plateau line. Session cards: "Ready to go up" with a Use button that moves the unticked sets at the old top weight up one step (back-off sets stay), and a "New best" badge plus toast when a ticked set beats your previous best. Add exercise sheet: a "Not trained lately" filter. Neglect hints leave out Cardio and archived exercises. All worked out from the phone's own data each time a screen draws: nothing stored, no schema change, sync untouched.
+- **v1.3.1** (18 Dec 2026): "Check for update" no longer says you're up to date when it can't be sure. GitHub Pages can serve the old `sw.js` for up to 10 minutes after a release, so when the normal check finds nothing the app fetches a fresh copy (`sw.js?check=…`, the query string skips that cache) and compares versions: "v1.3.1 is out but hasn't reached your phone yet", "You're on the latest version (v…)", or an offline message. About text updated. `tests/update_test.py` covers it with the service worker running.
 - Next: use it at the gym; Milestone 4 (combined Monday review) once there are a few weeks of data.
 
 ## Code layout
@@ -119,6 +120,8 @@ The weekly progress review goes further: patterns across sessions, balance betwe
 - 18 Dec 2026: The progression nudge judges the top weight only, not every set. Stuart often drops the weight after a heavy first set (leg press 100, 80, 80), and the stricter rule would never fire for those exercises.
 - 18 Dec 2026: Progress views are worked out from local data each time and never stored, so Milestone 3 needed no schema change and nothing new to sync.
 - 18 Dec 2026: Charts are hand-drawn SVG, not a chart library, to keep the no-build, fully offline app small.
+- 18 Dec 2026: The update check compares against a fresh copy of `sw.js` rather than trusting the browser's update check alone.
+  - Lesson: GitHub Pages caches files for up to 10 minutes, so a service worker update check can find nothing just after a release. Make "Check for update" compare against a cache-busted copy and say when a new version exists but hasn't arrived, instead of claiming the app is up to date.
   - Lesson: In browser tests that seed IndexedDB and then reload, wait for the writes to commit first; a reload straight after the last write silently drops it and makes the app look broken.
 
 ## Gotchas to carry over

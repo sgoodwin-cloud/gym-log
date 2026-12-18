@@ -1,7 +1,7 @@
 /* Gym Log — offline-first gym tracker, synced to Supabase when there's signal. */
 'use strict';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews'];
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body', 'Cardio'];
 const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', cardio: 'Cardio', other: 'Other' };
@@ -476,11 +476,11 @@ function summariseSets(sets, ex) {
 /* ---------- UI helpers ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
 let toastTimer;
-function toast(msg) {
+function toast(msg, ms = 2200) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), 2200);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
 function openSheet(html, { full = false, onMount } = {}) {
   closeSheet();
@@ -1232,7 +1232,7 @@ async function renderMore() {
       <div class="sub small" id="persist" style="margin-top:4px"></div>
       <div class="row" style="margin-top:12px"><button class="btn small" id="export">Export backup</button><button class="btn small ghost" id="import">Restore from backup</button></div>
       <input type="file" id="import-file" accept="application/json,.json" hidden></div>
-    <h2>About</h2><div class="card sub small">Gym Log v${APP_VERSION}<br>Exercises, sessions, setup notes and sync. Progress charts and Claude reviews are coming in later updates.
+    <h2>About</h2><div class="card sub small">Gym Log v${APP_VERSION}<br>Exercises, sessions, setup notes, sync and progress charts. Claude’s weekly reviews are coming in a later update.
       <div style="margin-top:10px"><button class="btn small ghost" id="check-update">Check for update</button></div></div>`;
   if (navigator.storage && navigator.storage.persisted) {
     const p = await navigator.storage.persisted();
@@ -1266,7 +1266,7 @@ async function renderMore() {
   $('#export').onclick = exportData;
   $('#import').onclick = () => $('#import-file').click();
   $('#import-file').onchange = e => importData(e.target.files[0]);
-  $('#check-update').onclick = async () => { const r = await navigator.serviceWorker?.getRegistration(); if (r) { await r.update(); toast(r.waiting || r.installing ? 'Update found' : 'You’re on the latest version'); } else toast('Updates need the installed app'); };
+  $('#check-update').onclick = checkForUpdate;
 }
 async function exportData() {
   const data = { app: 'gym-log', version: APP_VERSION, exported_at: nowISO() };
@@ -1295,6 +1295,28 @@ async function importData(file) {
 }
 
 /* ---------- Service worker + updates ---------- */
+// "Check for update" on the More tab. GitHub Pages can keep serving the old sw.js for up to 10 minutes after a
+// release, so when the normal update check finds nothing, ask for a fresh copy (the query string skips that cache)
+// and compare versions, rather than claiming you're up to date.
+const newerVersion = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+async function checkForUpdate() {
+  const r = await navigator.serviceWorker?.getRegistration();
+  if (!r) { toast('Updates need the installed app'); return; }
+  if (!navigator.onLine) { toast('You’re offline. Check again when you have signal.', 3500); return; }
+  toast('Checking…', 10000);
+  try { await r.update(); } catch (e) { /* fall through to the version check */ }
+  if (r.waiting || r.installing) { toast('Update found'); return; }
+  let published = null;
+  try {
+    const res = await fetch('sw.js?check=' + Date.now(), { cache: 'no-store' });
+    const m = res.ok && (await res.text()).match(/CACHE\s*=\s*'gym-log-v([\d.]+)'/);
+    published = m ? m[1] : null;
+  } catch (e) { /* no signal */ }
+  if (!published) toast('Couldn’t reach the update server. Try again with better signal.', 3500);
+  else if (newerVersion(published, APP_VERSION)) toast(`v${published} is out but hasn’t reached your phone yet. Try again in a few minutes.`, 5000);
+  else toast(`You’re on the latest version (v${APP_VERSION})`, 3000);
+}
+
 function setupSW() {
   if (!('serviceWorker' in navigator)) return;
   const hadController = !!navigator.serviceWorker.controller; // false on first install: no "update" to offer
