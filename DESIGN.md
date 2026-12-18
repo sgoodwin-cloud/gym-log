@@ -1,6 +1,6 @@
 # Gym Tracker — Design Doc
 
-Last updated: 18 December 2026 (v1.2.1 Ember theme)
+Last updated: 18 December 2026 (v1.3.0, Milestone 3 progress views)
 
 ## Status
 
@@ -11,11 +11,12 @@ Last updated: 18 December 2026 (v1.2.1 Ember theme)
 - **v1.2.0** (17 Dec 2026): Milestone 2, part 1: Supabase sync. Sign in on the More tab; changes push and pull in the background; status shows on the Session tab and More tab. Both 17 Dec migrations are applied (cardio fields; sync timestamps).
 - **Milestone 2 complete** (17 Dec 2026): first real sync from the phone worked and everything is in Supabase. The Gym Log Google Sheet exists (tabs `Sets` and `Sessions`, filled with the first session), the `gym-weekly` skill holds the export steps, and the "Weekly gym sheet update" scheduled task runs it on Sundays at 21:39 UK time, in the cloud (first run 20 Dec 2026). No app change, so the app stays at v1.2.0.
 - **v1.2.1** (18 Dec 2026): new look, "Ember", chosen from six directions built on Sanzo Wada palettes (combination 166: Grenadine Pink #f48067, Naples Yellow #fbe6a0, Deep Slate Green #112f2c). Dark theme for evening sessions: surfaces are tuned shades of the deep green (bg #0c2421, panel #123430, panel2 #1b4540), coral is the accent, Naples Yellow is the highlight (notes, banners), sync OK is green so it never reads like an error. New coral barbell icons; theme colour updated. No behaviour changes.
-- Next: use it at the gym for a few weeks; then Milestone 3 (progress views in the app).
+- **v1.3.0** (18 Dec 2026): Milestone 3, progress views. Exercise screen: a small chart of the last 12 sessions (top weight as a line with kg moved as faint bars; best reps for bodyweight; distance or time for cardio), the progression nudge and a neutral plateau line. Session cards: "Ready to go up" with a Use button that moves the unticked sets at the old top weight up one step (back-off sets stay), and a "New best" badge plus toast when a ticked set beats your previous best. Add exercise sheet: a "Not trained lately" filter. Neglect hints leave out Cardio and archived exercises. All worked out from the phone's own data each time a screen draws: nothing stored, no schema change, sync untouched.
+- Next: use it at the gym; Milestone 4 (combined Monday review) once there are a few weeks of data.
 
 ## Code layout
 
-No build step. `index.html`, `style.css`, `app.js` (all logic: IndexedDB store mirrored in memory, sync, hash router, screens), `sw.js` (offline cache + update flow), `manifest.webmanifest`, `icons/`. Local records carry `_dirty: 1` and soft deletes (`deleted_at`). `tests/sync_test.py` runs the app in headless Chrome at 390×844 against a mock Supabase that follows the live database's rules (`python3 tests/sync_test.py <repo dir> <screenshot dir>`).
+No build step. `index.html`, `style.css`, `app.js` (all logic: IndexedDB store mirrored in memory, sync, hash router, screens), `sw.js` (offline cache + update flow), `manifest.webmanifest`, `icons/`. Local records carry `_dirty: 1` and soft deletes (`deleted_at`). `tests/sync_test.py` runs the app in headless Chrome at 390×844 against a mock Supabase that follows the live database's rules (`python3 tests/sync_test.py <repo dir> <screenshot dir>`). `tests/progress_test.py` loads a few weeks of history offline and checks the Milestone 3 charts, bests, nudge, plateau and neglect rules (same arguments). Progress logic lives in the "Progress (Milestone 3)" block of app.js.
 
 ## Purpose
 
@@ -78,9 +79,10 @@ Weights are in kg.
 
 ## Analysis rules (in-app)
 
-- **Progression nudge:** if every set reached the target reps at the same weight in 2 of the last 3 sessions, and effort wasn't `max`, suggest adding one weight step.
-- **Neglect hint:** muscle groups not trained in 14+ days.
-- **Plateau flag:** same top weight for 4+ sessions. This is shown neutrally, because strength gains are slower while losing weight.
+- **Progression nudge:** judged on the top weight only. If every set at the latest top weight reached the target reps (the exercise's default reps) in 2 of the last 3 sessions, and effort wasn't `max`, suggest adding one weight step (the exercise's weight step). Lighter back-off sets are ignored. Shown on the exercise screen and, in an active session, on the card until you tick a set above the old top weight.
+- **Personal best:** the heaviest completed set, with the most reps at that weight breaking ties. A ticked set that beats the best from earlier sessions gets a "New best" badge; nothing shows on an exercise's first session.
+- **Neglect hint:** muscle groups not trained in 14+ days, leaving out Cardio and archived exercises. Shown on the Session tab and as a "Not trained lately" filter in Add exercise.
+- **Plateau flag:** same top weight for 4+ sessions in a row. This is shown neutrally, because strength gains are slower while losing weight, and only when no nudge is showing.
 
 The weekly progress review goes further: patterns across sessions, balance between muscle groups, frequency, and once there's enough history, a suggested routine built from what Stuart already does.
 
@@ -88,7 +90,7 @@ The weekly progress review goes further: patterns across sessions, balance betwe
 
 1. **M1: Offline logging core.** App shell plus service worker, install to home screen, IndexedDB, exercise library with notes, start/log/finish a session with last-time pre-fill, effort rating, history list. No sync yet. Usable at the gym from day one.
 2. **M2: Sync and Sheet export.** Supabase sign-in, push/pull sync, status indicator. Then the `gym-weekly` skill and weekly scheduled task, refreshing the Google Sheet (and keeping Supabase awake).
-3. **M3: Progress views.** Exercise detail charts, personal bests, progression nudge, neglect hints.
+3. **M3: Progress views.** Exercise detail charts, personal bests, progression nudge, neglect hints. Done in v1.3.0.
 4. **M4: Combined weekly progress review (weight + gym).** Extend `weigh-in-review` into one Monday review covering both (merged from the earlier separate gym review and weigh-in link milestones, 17 Dec 2026). Gym section: sessions per week, cardio minutes, progression and plateaus, muscle-group balance, and later a suggested routine. Links between the two: training habit set against weekly weight change; whether main lifts hold or rise while weight falls (holding = losing fat; lifts slipping during fast loss = ease the deficit); strength relative to bodyweight (e.g. leg press kg per kg bodyweight). No cardio calorie estimates. Draw weight–training conclusions only after ~8 weeks of both; say "too early to tell" before then. Plus the Reviews screen in the app.
 5. **M5: Gym dashboard.** A Claude artifact dashboard, like the Upper Beeding coaches' dashboard, built from the Google Sheet: trends per exercise, volume and frequency by muscle group, effort over time, plateaus and the review history. Refreshed by a step in the `gym-weekly` skill (no new task). Start once there's enough data to be worth analysing — roughly 6–8 weeks or 15–20 sessions. In-app charts (M3) stay small and glanceable for use at the gym; the dashboard is the big-screen analysis.
 6. **Later:** rest timer, routine templates (once reviews suggest one).
@@ -114,6 +116,10 @@ The weekly progress review goes further: patterns across sessions, balance betwe
 - 17 Dec 2026: The Sheet is rebuilt by writing the new rows first and clearing leftover rows afterwards, not clear-then-write, and the export reads only finished sessions and completed sets.
   - Lesson (in playbook): When a scheduled job rebuilds an export, write the new data first and clear the leftover rows after, so a failed run leaves the old copy rather than an empty one.
 - 17 Dec 2026: One skill holds the export steps; the scheduled task only points at it.
+- 18 Dec 2026: The progression nudge judges the top weight only, not every set. Stuart often drops the weight after a heavy first set (leg press 100, 80, 80), and the stricter rule would never fire for those exercises.
+- 18 Dec 2026: Progress views are worked out from local data each time and never stored, so Milestone 3 needed no schema change and nothing new to sync.
+- 18 Dec 2026: Charts are hand-drawn SVG, not a chart library, to keep the no-build, fully offline app small.
+  - Lesson: In browser tests that seed IndexedDB and then reload, wait for the writes to commit first; a reload straight after the last write silently drops it and makes the app look broken.
 
 ## Gotchas to carry over
 

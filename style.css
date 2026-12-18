@@ -180,3 +180,17 @@ textarea.input { min-height: 90px; resize: vertical; }
 }
 #tabs a .ti[data-sync="bad"]::after { background: var(--danger); }
 @keyframes pulse { from { opacity: 0.35; } }
+/* Milestone 3: progress views. Theme colours only. */
+.chart-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px 8px; }
+.chart { display: block; width: 100%; height: auto; margin-top: 4px; }
+.chart .axis { stroke: var(--line); stroke-width: 1; }
+.chart .bar { fill: var(--panel2); }
+.chart .line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.chart .dot { fill: var(--accent); }
+.chart .dot.best { fill: var(--accent2); stroke: var(--bg); stroke-width: 1.5; }
+.chart .lbl { fill: var(--muted); font-size: 11px; }
+.nudge { display: flex; align-items: center; gap: 10px; background: var(--done); border: 1px solid var(--ok); border-radius: 12px; padding: 9px 11px; margin: 4px 0 8px; font-size: 14px; }
+.nudge span { flex: 1; }
+.nudge .btn { flex: none; }
+.flat { margin-top: 12px; font-size: 14px; color: var(--muted); border: 1px dashed var(--line); border-radius: 12px; padding: 9px 11px; }
+.pb-badge { display: inline-block; font-size: 13px; font-weight: 600; color: var(--accent-ink); background: var(--accent2); border-radius: 99px; padding: 3px 10px; margin: 0 0 8px; }

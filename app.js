@@ -1,7 +1,7 @@
 /* Gym Log — offline-first gym tracker, synced to Supabase when there's signal. */
 'use strict';
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3.0';
 const TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews'];
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body', 'Cardio'];
 const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', cardio: 'Cardio', other: 'Other' };
@@ -371,6 +371,72 @@ function sessionStats(sid) {
   return { exercises: ses.length, sets, volume, cardioMin };
 }
 
+/* ---------- Progress (Milestone 3) ----------
+   Everything here is worked out from the phone's own data each time a screen draws. Nothing is stored or synced. */
+const round2 = n => Math.round(n * 100) / 100;
+// One point per finished session that has completed sets, oldest first.
+// Weights: top = heaviest completed weight, topSets = the completed sets at that weight, volume = kg moved.
+function progressPoints(ex, { before } = {}) {
+  return exerciseHistory(ex.id)
+    .filter(h => h.session.ended_at && (!before || h.session.started_at < before))
+    .map(h => {
+      const done = h.sets.filter(s => s.completed);
+      if (!done.length) return null;
+      const p = { at: h.session.started_at, effort: h.se.effort || null };
+      if (isCardio(ex)) {
+        p.duration = done.reduce((a, s) => a + (Number(s.duration_min) || 0), 0);
+        p.distance = done.reduce((a, s) => a + (Number(s.distance_m) || 0), 0);
+        return p;
+      }
+      p.top = Math.max(...done.map(s => Number(s.weight_kg) || 0));
+      p.topSets = done.filter(s => (Number(s.weight_kg) || 0) === p.top);
+      p.topReps = Math.max(...p.topSets.map(s => Number(s.reps) || 0));
+      p.volume = done.reduce((a, s) => a + (Number(s.weight_kg) || 0) * (Number(s.reps) || 0), 0);
+      return p;
+    })
+    .filter(Boolean)
+    .reverse();
+}
+// Heaviest completed set (most reps at that weight) from earlier finished sessions.
+function bestSet(points) {
+  let best = null;
+  points.forEach(p => { if (p.top > 0 && (!best || p.top > best.w || (p.top === best.w && p.topReps > best.r))) best = { w: p.top, r: p.topReps, at: p.at }; });
+  return best;
+}
+// Progression nudge: judged on the top weight only (lighter back-off sets are ignored). If every set at the
+// latest top weight reached the target reps in 2 of the last 3 sessions, and effort wasn't max, suggest one step up.
+function progressionNudge(ex, points) {
+  const target = Number(ex.default_reps) || 0;
+  if (isCardio(ex) || !target || !points.length) return null;
+  const w = points[points.length - 1].top;
+  if (!(w > 0)) return null;
+  const hits = points.slice(-3).filter(p => p.top === w && p.effort !== 'max' && p.topSets.every(s => (Number(s.reps) || 0) >= target)).length;
+  if (hits < 2) return null;
+  const step = Number(ex.weight_step_kg) || 2.5;
+  return { from: w, to: round2(w + step), target };
+}
+// Plateau: same top weight for 4+ sessions in a row, counting back from the latest.
+function plateau(ex, points) {
+  if (isCardio(ex) || points.length < 4) return null;
+  const w = points[points.length - 1].top;
+  if (!(w > 0)) return null;
+  let n = 0;
+  for (let i = points.length - 1; i >= 0 && points[i].top === w; i--) n++;
+  return n >= 4 ? { w, n } : null;
+}
+// Does any completed set in this session beat the best from earlier sessions? Needs some history first.
+function newBestIn(seId, ex, prior) {
+  if (isCardio(ex)) return null;
+  const best = bestSet(prior);
+  if (!best) return null;
+  let hit = null;
+  setsFor(seId).filter(s => s.completed).forEach(s => {
+    const w = Number(s.weight_kg) || 0, r = Number(s.reps) || 0;
+    if (w > best.w || (w === best.w && w > 0 && r > best.r)) { if (!hit || w > hit.w || (w === hit.w && r > hit.r)) hit = { w, r }; }
+  });
+  return hit;
+}
+
 /* ---------- Formatting ---------- */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtW = w => (w === null || w === undefined || w === '') ? '–' : String(Math.round(Number(w) * 100) / 100);
@@ -505,7 +571,8 @@ function neglectedGroups() {
     if (!ex || !s || !ex.muscle_group) return;
     if (!lastByGroup[ex.muscle_group] || lastByGroup[ex.muscle_group] < s.started_at) lastByGroup[ex.muscle_group] = s.started_at;
   });
-  const used = new Set(exercises().map(e => e.muscle_group).filter(Boolean));
+  // Cardio isn't a muscle group to balance, and archived exercises don't count as something you train.
+  const used = new Set(exercises().filter(e => !e.archived && !isCardio(e) && e.muscle_group !== 'Cardio').map(e => e.muscle_group).filter(Boolean));
   return [...used].map(g => ({ group: g, days: lastByGroup[g] ? Math.floor((Date.now() - new Date(lastByGroup[g])) / 86400000) : null }))
     .filter(g => g.days === null || g.days >= 14).sort((a, b) => (b.days ?? 999) - (a.days ?? 999));
 }
@@ -575,6 +642,7 @@ function exerciseCard(se, session) {
     <button class="iconbtn" data-act="ex-menu" aria-label="Exercise options">⋯</button></div>
     <div class="note${ex.notes ? '' : ' empty'}" data-act="note">${ex.notes ? '📌 ' + esc(ex.notes) : '+ Add a setup note (seat height, pin position…)'}</div>
     <div class="last">${prev ? `Last time (${fmtDate(prev.session.started_at)}): ${esc(summariseSets(prev.sets, ex))}${prev.se.effort ? ' · ' + EFFORT[prev.se.effort].short : ''}` : 'First time logging this one'}</div>
+    ${progressHintsHtml(se, ex, session, sets)}
     <div class="sethead"><span>Set</span><span>kg</span><span>Reps</span><span></span></div><div class="sets">`;
   sets.forEach(s => {
     h += `<div class="setrow${s.completed ? ' done' : ''}" data-set="${s.id}">
@@ -589,6 +657,21 @@ function exerciseCard(se, session) {
     </div></div></div>`;
   return h;
 }
+
+// The nudge (active sessions only, until you've lifted above the old top weight) and the "New best" badge.
+function progressHintsHtml(se, ex, session, sets) {
+  if (!ex.id) return '';
+  const prior = progressPoints(ex, { before: session.started_at });
+  const pb = newBestIn(se.id, ex, prior);
+  let h = `<div class="pb-badge" data-pb${pb ? '' : ' hidden'}>${pb ? pbText(pb) : ''}</div>`;
+  const n = !session.ended_at && progressionNudge(ex, prior);
+  if (n && !sets.some(s => s.completed && (Number(s.weight_kg) || 0) > n.from)) {
+    h += `<div class="nudge"><span>Ready to go up: you hit ${n.target} reps at ${fmtW(n.from)} kg. Try ${fmtW(n.to)} kg.</span>
+      <button class="btn small" data-act="nudge" data-from="${n.from}" data-to="${n.to}">Use ${fmtW(n.to)} kg</button></div>`;
+  }
+  return h;
+}
+const pbText = pb => `★ New best: ${fmtW(pb.w)} kg × ${pb.r}`;
 
 function pastPresets(exId, excludeSessionId) {
   const seen = new Map();
@@ -649,14 +732,14 @@ function bindSessionEditor(session, isActive) {
         update('sets', set.id, { weight_kg: v });
         $('input[data-f="weight_kg"]', row).value = v;
         if (wasBlank) fillDown(set.id, 'weight_kg', v);
-        refreshStats(session.id); break;
+        refreshStats(session.id); if (set.completed) refreshBest(card, se, ex, session); break;
       }
       case 'r-': case 'r+': {
         const cur = Number(set.reps) || 0;
         const v = Math.max(0, cur + (btn.dataset.act === 'r+' ? 1 : -1));
         update('sets', set.id, { reps: v });
         $('input[data-f="reps"]', row).value = v;
-        refreshStats(session.id); break;
+        refreshStats(session.id); if (set.completed) refreshBest(card, se, ex, session); break;
       }
       case 't-': case 't+': {
         const v = Math.max(0, Math.round(((Number(set.duration_min) || 0) + (btn.dataset.act === 't+' ? 1 : -1)) * 100) / 100);
@@ -689,7 +772,18 @@ function bindSessionEditor(session, isActive) {
         update('sets', set.id, { completed: done });
         row.classList.toggle('done', done);
         if (done && navigator.vibrate) navigator.vibrate(15);
-        refreshStats(session.id); break;
+        refreshStats(session.id);
+        refreshBest(card, se, ex, session);
+        break;
+      }
+      case 'nudge': {
+        // Move the unticked sets that are still at the old top weight up to the suggested weight. Back-off sets stay put.
+        const from = Number(btn.dataset.from), to = Number(btn.dataset.to);
+        const todo = setsFor(se.id).filter(s => !s.completed && (Number(s.weight_kg) || 0) === from);
+        if (!todo.length) { toast(`No unticked sets at ${fmtW(from)} kg`); break; }
+        todo.forEach(s => update('sets', s.id, { weight_kg: to }));
+        toast(`${todo.length} set${todo.length > 1 ? 's' : ''} set to ${fmtW(to)} kg`);
+        rerender(); break;
       }
       case 'add-set': {
         const sets = setsFor(se.id);
@@ -727,8 +821,22 @@ function bindSessionEditor(session, isActive) {
     update('sets', row.dataset.set, { [f]: v });
     if (f === 'weight_kg' || f === 'reps') fillDown(row.dataset.set, f, v);
     refreshStats(session.id);
+    const card = row.closest('[data-se]'), se = card && state.session_exercises.get(card.dataset.se);
+    if (se) refreshBest(card, se, state.exercises.get(se.exercise_id), session);
   };
   view.onfocusin = e => { if (e.target.matches('input[data-f]') && e.target.dataset.f !== 'preset') e.target.select(); };
+}
+// Show or hide the "New best" badge after a tick, with a toast the moment a best first appears.
+function refreshBest(card, se, ex, session) {
+  const el = card && $('[data-pb]', card);
+  if (!el || !ex) return;
+  const pb = newBestIn(se.id, ex, progressPoints(ex, { before: session.started_at }));
+  const text = pb ? pbText(pb) : '';
+  if (pb && el.textContent !== text) toast(text);
+  el.textContent = text; el.hidden = !pb;
+  // Once you've ticked a set above the old top weight, the nudge has done its job.
+  const nudge = $('.nudge [data-from]', card);
+  if (nudge && setsFor(se.id).some(s => s.completed && (Number(s.weight_kg) || 0) > Number(nudge.dataset.from))) nudge.closest('.nudge').remove();
 }
 // When a weight or reps value is set, copy it down to later sets of the same exercise that are still blank.
 function fillDown(setId, field, value) {
@@ -777,11 +885,14 @@ function openAddExercise(session) {
     <div class="list" id="ex-list"></div>
     <button class="btn ghost big" id="ex-new" style="margin-top:12px">+ New exercise</button>`, { full: true });
   $('[data-close]', sheet).onclick = closeSheet;
-  const groups = ['All', ...MUSCLE_GROUPS.filter(g => exercises().some(e => e.muscle_group === g)), ...new Set(exercises().map(e => e.muscle_group).filter(g => g && !MUSCLE_GROUPS.includes(g)))];
+  // "Not trained lately" sits next to All when any muscle group has gone 14+ days without a session.
+  const LATELY = 'Not trained lately';
+  const stale = new Set(neglectedGroups().map(g => g.group));
+  const groups = ['All', ...(stale.size ? [LATELY] : []), ...MUSCLE_GROUPS.filter(g => exercises().some(e => e.muscle_group === g)), ...new Set(exercises().map(e => e.muscle_group).filter(g => g && !MUSCLE_GROUPS.includes(g)))];
   function draw() {
     $('#ex-chips', sheet).innerHTML = groups.map(g => `<button class="chip${g === group ? ' on' : ''}" data-g="${esc(g)}">${esc(g)}</button>`).join('');
     const list = exercises().filter(e => !e.archived)
-      .filter(e => group === 'All' || e.muscle_group === group)
+      .filter(e => group === 'All' || (group === LATELY ? stale.has(e.muscle_group) && !isCardio(e) : e.muscle_group === group))
       .filter(e => !q || e.name.toLowerCase().includes(q))
       .map(e => ({ e, u: usage(e.id) }))
       .sort((a, b) => b.u.count - a.u.count || a.e.name.localeCompare(b.e.name));
@@ -988,6 +1099,47 @@ function renderLibrary() {
   const arch = $('#lib-arch'); if (arch) arch.onclick = () => { libShowArchived = !libShowArchived; rerender(); };
 }
 
+// Small line chart of the last 12 sessions, drawn as SVG so it needs no library and works offline.
+// Weights: top weight per session as the line, kg moved as faint bars behind it. Bodyweight (no weight): best reps.
+// Cardio: distance, or time if the machine records no distance.
+function progressChart(ex, points) {
+  const pts = points.slice(-12);
+  if (!pts.length) return '';
+  let val, unit, fmt, bars = null;
+  if (isCardio(ex)) {
+    const km = metricsOf(ex).includes('distance_km');
+    if (metricsOf(ex).some(m => m.startsWith('distance')) && pts.some(p => p.distance > 0)) {
+      val = p => p.distance; unit = km ? 'Distance, km' : 'Distance, m'; fmt = v => km ? fmtKm(v) : fmtNum(v);
+    } else { val = p => p.duration; unit = 'Time, min'; fmt = fmtW; }
+  } else if (pts.some(p => p.top > 0)) {
+    val = p => p.top; unit = 'Top weight, kg'; fmt = fmtW; bars = p => p.volume;
+  } else { val = p => p.topReps; unit = 'Best reps'; fmt = v => String(v); }
+  const W = 340, H = 150, L = 36, R = 10, T = 14, B = 22, pw = W - L - R, ph = H - T - B;
+  const vs = pts.map(val);
+  let lo = Math.min(...vs), hi = Math.max(...vs);
+  if (lo === hi) { const pad = Math.max(1, Math.abs(hi) * 0.1); lo -= pad; hi += pad; }
+  const x = i => pts.length === 1 ? L + pw / 2 : L + (i * pw) / (pts.length - 1);
+  const y = v => T + ph - ((v - lo) / (hi - lo)) * ph;
+  const bw = Math.min(18, pw / pts.length * 0.6);
+  let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(unit)} over the last ${pts.length} sessions">`;
+  svg += `<line class="axis" x1="${L}" y1="${T + ph}" x2="${W - R}" y2="${T + ph}"/>`;
+  if (bars) {
+    const bmax = Math.max(...pts.map(bars)) || 1;
+    pts.forEach((p, i) => { const bh = (bars(p) / bmax) * ph * 0.45; svg += `<rect class="bar" x="${x(i) - bw / 2}" y="${T + ph - bh}" width="${bw}" height="${bh}" rx="2"/>`; });
+  }
+  svg += `<text class="lbl" x="${L - 6}" y="${y(Math.max(...vs)) + 4}" text-anchor="end">${esc(fmt(Math.max(...vs)))}</text>`;
+  if (Math.min(...vs) !== Math.max(...vs)) svg += `<text class="lbl" x="${L - 6}" y="${y(Math.min(...vs)) + 4}" text-anchor="end">${esc(fmt(Math.min(...vs)))}</text>`;
+  if (pts.length > 1) svg += `<polyline class="line" points="${pts.map((p, i) => `${x(i)},${y(val(p))}`).join(' ')}"/>`;
+  const best = Math.max(...vs);
+  pts.forEach((p, i) => { svg += `<circle class="dot${val(p) === best ? ' best' : ''}" cx="${x(i)}" cy="${y(val(p))}" r="${val(p) === best ? 4.5 : 3.5}"/>`; });
+  const d = iso => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  svg += `<text class="lbl" x="${x(0)}" y="${H - 6}" text-anchor="${pts.length === 1 ? 'middle' : 'start'}">${d(pts[0].at)}</text>`;
+  if (pts.length > 1) svg += `<text class="lbl" x="${x(pts.length - 1)}" y="${H - 6}" text-anchor="end">${d(pts[pts.length - 1].at)}</text>`;
+  svg += `</svg>`;
+  const key = `${unit}${bars ? ' · bars show kg moved' : ''}${pts.length < points.length ? ` · last ${pts.length} sessions` : ''}`;
+  return `<div class="chart-card"><div class="small sub">${esc(key)}</div>${svg}${pts.length === 1 ? '<div class="small sub" style="text-align:center">One session so far. The line starts after your next one.</div>' : ''}</div>`;
+}
+
 function renderExercise(id) {
   const ex = state.exercises.get(id);
   if (!ex || ex.deleted_at) { $('#view').innerHTML = `<div class="empty-state">Exercise not found.<br><br><a class="btn" href="#/library">Back</a></div>`; return; }
@@ -1019,9 +1171,14 @@ function renderExercise(id) {
     <div class="sub">${esc([ex.muscle_group, KINDS[ex.kind]].filter(Boolean).join(' · '))}${ex.archived ? ' · archived' : ''}</div></div>
     <button class="btn small" id="ex-edit">Edit</button></div>
     <div class="note${ex.notes ? '' : ' empty'}" id="ex-note">${ex.notes ? '📌 ' + esc(ex.notes) : '+ Add a setup note (seat height, pin position…)'}</div>
-    <div class="stat-row" style="margin-top:12px">${statsHtml}</div>
-    <h2>History</h2>`;
-  if (!hist.length) html += `<div class="empty-state">Not logged yet. Charts and progress nudges arrive in a later update.</div>`;
+    <div class="stat-row" style="margin-top:12px">${statsHtml}</div>`;
+  const points = progressPoints(ex);
+  const nudge = progressionNudge(ex, points), flat = !nudge && plateau(ex, points);
+  if (nudge) html += `<div class="nudge" style="margin-top:12px"><span>Ready to go up: you’ve hit ${nudge.target} reps at ${fmtW(nudge.from)} kg. Try ${fmtW(nudge.to)} kg next time.</span></div>`;
+  if (flat) html += `<div class="flat">Top weight has been ${fmtW(flat.w)} kg for ${flat.n} sessions. Holding steady is fine while you’re losing weight.</div>`;
+  if (points.length) html += `<h2>Progress</h2>${progressChart(ex, points)}`;
+  html += `<h2>History</h2>`;
+  if (!hist.length) html += `<div class="empty-state">Not logged yet. Your progress chart starts after the first session with this one.</div>`;
   else html += `<div class="list">${hist.map(h => `<a class="item" href="#/session/${h.session.id}"><div class="main">
       <div class="row"><span class="name">${fmtDate(h.session.started_at)}</span>${h.se.effort ? `<span class="pill-effort ${h.se.effort}">${effortLabel(h.se.effort)}</span>` : ''}</div>
       <div class="histset">${esc(summariseSets(h.sets, ex))}</div></div><span class="chev">›</span></a>`).join('')}</div>`;
