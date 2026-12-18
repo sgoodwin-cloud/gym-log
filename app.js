@@ -1,7 +1,7 @@
 /* Gym Log — offline-first gym tracker, synced to Supabase when there's signal. */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews'];
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body', 'Cardio'];
 const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', cardio: 'Cardio', other: 'Other' };

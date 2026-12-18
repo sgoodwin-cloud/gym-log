@@ -1,6 +1,6 @@
 # Gym Tracker — Design Doc
 
-Last updated: 17 December 2026 (Milestone 2 complete)
+Last updated: 18 December 2026 (v1.2.1 Ember theme)
 
 ## Status
 
@@ -10,6 +10,7 @@ Last updated: 17 December 2026 (Milestone 2 complete)
 - **v1.1.1** (17 Dec 2026): Treadmill also records speed (km/h) and incline (steps of 0.5); stored in `sets.speed_kmh` and `sets.incline`.
 - **v1.2.0** (17 Dec 2026): Milestone 2, part 1: Supabase sync. Sign in on the More tab; changes push and pull in the background; status shows on the Session tab and More tab. Both 17 Dec migrations are applied (cardio fields; sync timestamps).
 - **Milestone 2 complete** (17 Dec 2026): first real sync from the phone worked and everything is in Supabase. The Gym Log Google Sheet exists (tabs `Sets` and `Sessions`, filled with the first session), the `gym-weekly` skill holds the export steps, and the "Weekly gym sheet update" scheduled task runs it on Sundays at 21:39 UK time, in the cloud (first run 20 Dec 2026). No app change, so the app stays at v1.2.0.
+- **v1.2.1** (18 Dec 2026): new look, "Ember", chosen from six directions built on Sanzo Wada palettes (combination 166: Grenadine Pink #f48067, Naples Yellow #fbe6a0, Deep Slate Green #112f2c). Dark theme for evening sessions: surfaces are tuned shades of the deep green (bg #0c2421, panel #123430, panel2 #1b4540), coral is the accent, Naples Yellow is the highlight (notes, banners), sync OK is green so it never reads like an error. New coral barbell icons; theme colour updated. No behaviour changes.
 - Next: use it at the gym for a few weeks; then Milestone 3 (progress views in the app).
 
 ## Code layout
