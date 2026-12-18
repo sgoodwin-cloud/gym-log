@@ -120,9 +120,9 @@ The weekly progress review goes further: patterns across sessions, balance betwe
 - 18 Dec 2026: The progression nudge judges the top weight only, not every set. Stuart often drops the weight after a heavy first set (leg press 100, 80, 80), and the stricter rule would never fire for those exercises.
 - 18 Dec 2026: Progress views are worked out from local data each time and never stored, so Milestone 3 needed no schema change and nothing new to sync.
 - 18 Dec 2026: Charts are hand-drawn SVG, not a chart library, to keep the no-build, fully offline app small.
-  - Lesson: In browser tests that seed IndexedDB and then reload, wait for the writes to commit first; a reload straight after the last write silently drops it and makes the app look broken.
+  - Lesson (in playbook): In browser tests that seed IndexedDB and then reload, wait for the writes to commit first; a reload straight after the last write silently drops it and makes the app look broken.
 - 18 Dec 2026: The update check compares against a fresh copy of `sw.js` rather than trusting the browser's update check alone.
-  - Lesson: GitHub Pages caches files for up to 10 minutes, so a service worker update check can find nothing just after a release. Make "Check for update" compare against a cache-busted copy and say when a new version exists but hasn't arrived, instead of claiming the app is up to date.
+  - Lesson (in playbook): GitHub Pages caches files for up to 10 minutes, so a service worker update check can find nothing just after a release. Make "Check for update" compare against a cache-busted copy and say when a new version exists but hasn't arrived, instead of claiming the app is up to date.
 
 ## Gotchas to carry over
 
