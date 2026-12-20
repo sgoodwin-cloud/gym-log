@@ -139,9 +139,9 @@ The weekly progress review goes further: patterns across sessions, balance betwe
 - 18 Dec 2026: The update check compares against a fresh copy of `sw.js` rather than trusting the browser's update check alone.
   - Lesson (in playbook): GitHub Pages caches files for up to 10 minutes, so a service worker update check can find nothing just after a release. Make "Check for update" compare against a cache-busted copy and say when a new version exists but hasn't arrived, instead of claiming the app is up to date.
 - 20 Dec 2026: The Monday review reads gym data straight from Supabase, not the Google Sheet. Fresher, no dependency on Sunday night's export having run, and it writes to Supabase anyway. The Sheet stays as Stuart's copy and the source for the M5 dashboard.
-  - Lesson: A scheduled analysis should read the source of truth, not an export made by another scheduled job, so one job failing can't silently feed stale data to the next.
+  - Lesson (in playbook): A scheduled analysis should read the source of truth, not an export made by another scheduled job, so one job failing can't silently feed stale data to the next.
 - 20 Dec 2026: Reviews are one row per week, written by the skill and read-only on the phone. The review card sits on the Session tab rather than a new tab; the Reviews screen is reached from it and from More.
-  - Lesson: Data a server-side job writes for the app to display should be pull-only on the device (never in the push queue), so a stale phone copy can never overwrite it.
+  - Lesson (in playbook): Data a server-side job writes for the app to display should be pull-only on the device (never in the push queue), so a stale phone copy can never overwrite it.
 
 ## Gotchas to carry over
 
