@@ -194,3 +194,31 @@ textarea.input { min-height: 90px; resize: vertical; }
 .nudge .btn { flex: none; }
 .flat { margin-top: 12px; font-size: 14px; color: var(--muted); border: 1px dashed var(--line); border-radius: 12px; padding: 9px 11px; }
 .pb-badge { display: inline-block; font-size: 13px; font-weight: 600; color: var(--accent-ink); background: var(--accent2); border-radius: 99px; padding: 3px 10px; margin: 0 0 8px; }
+
+/* Weekly reviews (v1.4.0) */
+.rv-card { display: block; text-decoration: none; color: inherit; }
+.rv-card .chev { color: var(--muted); }
+.rv-new { margin: 0; }
+.rv-headline { font-weight: 600; font-size: 17px; margin-top: 4px; }
+.rv-headline.big { font-size: 20px; letter-spacing: -0.01em; }
+.rv-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.rv-status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.rv-status[data-tone="ok"] { color: var(--ok); }
+.rv-status[data-tone="ok"]::before { background: var(--ok); }
+.rv-status[data-tone="steady"] { color: var(--accent2); }
+.rv-status[data-tone="steady"]::before { background: var(--accent2); }
+.rv-status[data-tone="wait"] { color: var(--warn); }
+.rv-status[data-tone="wait"]::before { background: transparent; border: 2px solid var(--warn); width: 6px; height: 6px; }
+.rv-status[data-tone="bad"] { color: var(--danger); }
+.rv-status[data-tone="bad"]::before { background: var(--danger); border-radius: 2px; }
+.rv-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 4px; }
+.rv-stats > div { background: var(--panel2); border-radius: 10px; padding: 8px 10px; }
+.rv-stats strong { display: block; font-size: 20px; }
+.rv-stats span { color: var(--muted); font-size: 12px; }
+.rv-body p { margin: 10px 0; line-height: 1.5; }
+.rv-body ul { margin: 8px 0; padding-left: 20px; }
+.rv-body li { margin: 4px 0; }
+.rv-action { margin-top: 12px; }
+.rv-sub { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 16px 0 6px; }
+.rv-lifts .row { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.rv-lifts .row:last-child { border-bottom: 0; }

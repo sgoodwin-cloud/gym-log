@@ -1,7 +1,7 @@
 /* Gym Log — offline-first gym tracker, synced to Supabase when there's signal. */
 'use strict';
 
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 const TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews'];
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body', 'Cardio'];
 const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', cardio: 'Cardio', other: 'Other' };
@@ -511,6 +511,8 @@ const routes = [
   [/^#\/exercise\/(.+)$/, m => renderExercise(m[1])],
   [/^#\/history$/, () => renderHistory()],
   [/^#\/more$/, () => renderMore()],
+  [/^#\/reviews$/, () => renderReviews()],
+  [/^#\/review\/(.+)$/, m => renderReviews(m[1])],
 ];
 let tickTimer;
 function render({ keepScroll = false } = {}) {
@@ -522,7 +524,7 @@ function render({ keepScroll = false } = {}) {
   for (const [re, fn] of routes) { const m = hash.match(re); if (m) { fn(m); matched = true; break; } }
   if (!matched) { location.hash = '#/session'; return; }
   const tab = hash.split('/')[1];
-  const tabFor = { session: 'session', library: 'library', exercise: 'library', history: 'history', more: 'more' }[tab];
+  const tabFor = { session: 'session', library: 'library', exercise: 'library', history: 'history', more: 'more', reviews: 'session', review: 'session' }[tab];
   const viewingPast = tab === 'session' && hash.split('/').length > 2;
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === (viewingPast ? 'history' : tabFor)));
   sc.scrollTop = keepScroll ? y : 0;
@@ -537,6 +539,8 @@ function renderSessionTab() {
   const last = sessionsDesc().find(s => s.ended_at);
   let html = `<div class="top"><div><h1>Gym Log</h1><div class="sub">${fmtDateYear(nowISO())}</div>${syncLineHtml()}</div></div>
     <button class="btn primary big" id="start" style="margin-top:14px">Start session</button>`;
+  const review = reviewsDesc()[0];
+  if (review) html += `<h2>This week’s review</h2>${reviewCardHtml(review)}`;
   if (last) {
     const st = sessionStats(last.id);
     const names = sesForSession(last.id).map(se => state.exercises.get(se.exercise_id)?.name).filter(Boolean);
@@ -592,6 +596,103 @@ function seedCardio() {
     }
   });
   return n;
+}
+
+/* ---------- Reviews (Milestone 4) ----------
+   Claude's Monday review writes one gym.reviews row per week (period_start = the Monday of the week reviewed).
+   The phone only ever reads these rows: they arrive by the normal pull and are never pushed back.
+   suggestions (jsonb) carries the structured parts; summary_md carries the prose. Any field may be missing. */
+const REVIEW_STATUS = {
+  building: { label: 'Building', tone: 'ok' },
+  steady: { label: 'Steady', tone: 'steady' },
+  slipping: { label: 'Slipping', tone: 'bad' },
+  quiet: { label: 'Quiet week', tone: 'wait' },
+  early: { label: 'Too early to tell', tone: 'muted' },
+};
+const WEIGHT_STATUS = { ahead: 'Ahead of plan', ontrack: 'On track', behind: 'Behind plan', reassess: 'Time to reassess', paused: 'Not enough weigh-ins' };
+const reviewsDesc = () => live('reviews').sort((a, b) => (b.period_start || b.created_at || '').localeCompare(a.period_start || a.created_at || ''));
+const reviewInfo = r => (r && r.suggestions && typeof r.suggestions === 'object') ? r.suggestions : {};
+const reviewIsNew = r => !!r && meta.get('seenReview') !== r.id;
+function reviewWeek(r) {
+  if (!r.period_start) return fmtDate(r.created_at);
+  const s = new Date(r.period_start + 'T12:00:00'), e = r.period_end ? new Date(r.period_end + 'T12:00:00') : null;
+  const d = x => x.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  if (!e) return 'Week of ' + d(s);
+  return 'Week of ' + (s.getMonth() === e.getMonth() ? s.getDate() + '–' + d(e) : d(s) + ' – ' + d(e));
+}
+// A deliberately small Markdown subset: paragraphs, "- " bullets, **bold**. Everything is escaped first.
+function miniMarkdown(md) {
+  const inline = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  return String(md || '').trim().split(/\n\s*\n/).map(block => {
+    const lines = block.split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length && lines.every(l => /^[-*•]\s+/.test(l)))
+      return '<ul>' + lines.map(l => `<li>${inline(l.replace(/^[-*•]\s+/, ''))}</li>`).join('') + '</ul>';
+    return `<p>${inline(lines.join(' '))}</p>`;
+  }).join('');
+}
+function reviewStatusHtml(r) {
+  const st = REVIEW_STATUS[reviewInfo(r).status];
+  return st ? `<span class="rv-status" data-tone="${st.tone}">${st.label}</span>` : '';
+}
+function reviewCardHtml(r) {
+  const info = reviewInfo(r);
+  const isNew = reviewIsNew(r);
+  return `<a class="card rv-card" id="review-card" href="#/reviews">
+    <div class="row"><span class="sub small">${esc(reviewWeek(r))}</span><span class="spacer"></span>${isNew ? '<span class="pb-badge rv-new">New</span>' : ''}</div>
+    <div class="rv-headline">${esc(info.headline || 'Your weekly review')}</div>
+    <div class="row" style="margin-top:6px">${reviewStatusHtml(r)}<span class="spacer"></span><span class="chev">›</span></div></a>`;
+}
+function reviewStatsHtml(info) {
+  const s = info.stats || {};
+  const cells = [];
+  if (s.sessions != null) cells.push([s.sessions, s.sessions === 1 ? 'session' : 'sessions']);
+  if (s.cardio_min != null) cells.push([Math.round(s.cardio_min), 'cardio min']);
+  if (s.sets != null) cells.push([s.sets, 'sets']);
+  if (!cells.length) return '';
+  return `<div class="rv-stats">${cells.map(([v, l]) => `<div><strong>${esc(v)}</strong><span>${esc(l)}</span></div>`).join('')}</div>`;
+}
+function reviewFullHtml(r) {
+  const info = reviewInfo(r);
+  const w = info.weight && typeof info.weight === 'object' ? info.weight : null;
+  const lifts = Array.isArray(info.lifts) ? info.lifts.filter(l => l && l.name) : [];
+  let html = `<div class="card rv-full">
+    <div class="sub small">${esc(reviewWeek(r))}</div>
+    <div class="rv-headline big">${esc(info.headline || 'Your weekly review')}</div>
+    <div style="margin:8px 0 2px">${reviewStatusHtml(r)}</div>
+    ${reviewStatsHtml(info)}
+    <div class="rv-body">${miniMarkdown(r.summary_md)}</div>`;
+  if (info.action) html += `<div class="nudge rv-action"><span><strong>This week:</strong> ${esc(info.action)}</span></div>`;
+  if (lifts.length) html += `<h3 class="rv-sub">Lifts</h3><div class="rv-lifts">${lifts.map(l =>
+    `<div class="row"><span>${esc(l.name)}</span><span class="spacer"></span><span class="sub small">${esc(l.note || '')}</span></div>`).join('')}</div>`;
+  if (w) {
+    const bits = [];
+    if (w.trend != null) bits.push(`trend ${Number(w.trend).toFixed(1)} kg`);
+    if (w.change != null) bits.push(`${w.change > 0 ? '+' : w.change < 0 ? '−' : '±'}${Math.abs(Number(w.change)).toFixed(1)} kg this week`);
+    html += `<h3 class="rv-sub">Weight</h3><div class="sub">${esc(WEIGHT_STATUS[w.status] || w.headline || '')}${bits.length ? ` · ${esc(bits.join(' · '))}` : ''}</div>`;
+  }
+  if (info.links) html += `<h3 class="rv-sub">Weight and training together</h3><div class="sub">${esc(info.links)}</div>`;
+  return html + '</div>';
+}
+function renderReviews(id) {
+  const all = reviewsDesc();
+  const shown = id ? all.find(r => r.id === id) : all[0];
+  let html = `<div class="top"><div><a class="sub small" href="#/session">‹ Session</a><h1>Weekly reviews</h1></div></div>`;
+  if (!all.length) {
+    html += `<div class="empty-state">Claude writes a review of your training and weight every Monday morning.
+      It appears here after the app syncs, and stays readable offline.${getAuth() ? '' : '<br><br>Sign in on the More tab so reviews can reach this phone.'}</div>`;
+  } else if (!shown) {
+    html += `<div class="empty-state">That review isn’t on this phone any more.<br><br><a class="btn" href="#/reviews">Latest review</a></div>`;
+  } else {
+    html += reviewFullHtml(shown);
+    const past = all.filter(r => r.id !== shown.id);
+    if (past.length) {
+      html += `<h2>${shown === all[0] ? 'Earlier reviews' : 'Other reviews'}</h2><div class="list">` + past.map(r =>
+        `<a class="item" href="#/review/${r.id}"><div class="main"><div class="row"><span class="name">${esc(reviewWeek(r))}</span><span class="spacer"></span>${reviewStatusHtml(r)}</div>
+          <div class="sub small ellipsis">${esc(reviewInfo(r).headline || '')}</div></div><span class="chev">›</span></a>`).join('') + '</div>';
+    }
+    if (shown === all[0] && reviewIsNew(shown)) setMeta('seenReview', shown.id);
+  }
+  $('#view').innerHTML = html;
 }
 
 function renderSessionView(id) {
@@ -1228,11 +1329,13 @@ async function renderMore() {
         <button class="btn primary" id="si-go" type="submit" style="width:100%">Sign in</button>
         <div class="sub small" style="margin-top:8px">Your logs stay on this phone either way. Signing in also backs them up online.</div></form>`}
     </div>
+    <h2>Reviews</h2><a class="card row" id="more-reviews" href="#/reviews" style="text-decoration:none;color:inherit">
+      <span>Weekly reviews</span><span class="spacer"></span><span class="sub small">${live('reviews').length || 'None yet'}</span><span class="chev">›</span></a>
     <h2>Your data</h2><div class="card"><div class="sub small">${counts.exercises} exercises · ${counts.sessions} sessions · ${counts.sets} sets</div>
       <div class="sub small" id="persist" style="margin-top:4px"></div>
       <div class="row" style="margin-top:12px"><button class="btn small" id="export">Export backup</button><button class="btn small ghost" id="import">Restore from backup</button></div>
       <input type="file" id="import-file" accept="application/json,.json" hidden></div>
-    <h2>About</h2><div class="card sub small">Gym Log v${APP_VERSION}<br>Exercises, sessions, setup notes, sync and progress charts. Claude’s weekly reviews are coming in a later update.
+    <h2>About</h2><div class="card sub small">Gym Log v${APP_VERSION}<br>Exercises, sessions, setup notes, sync, progress charts and Claude’s weekly reviews.
       <div style="margin-top:10px"><button class="btn small ghost" id="check-update">Check for update</button></div></div>`;
   if (navigator.storage && navigator.storage.persisted) {
     const p = await navigator.storage.persisted();

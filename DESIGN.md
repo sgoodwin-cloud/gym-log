@@ -1,6 +1,6 @@
 # Gym Tracker — Design Doc
 
-Last updated: 18 December 2026 (v1.3.1, honest update check)
+Last updated: 20 December 2026 (v1.4.0, weekly reviews)
 
 ## Status
 
@@ -13,11 +13,13 @@ Last updated: 18 December 2026 (v1.3.1, honest update check)
 - **v1.2.1** (18 Dec 2026): new look, "Ember", chosen from six directions built on Sanzo Wada palettes (combination 166: Grenadine Pink #f48067, Naples Yellow #fbe6a0, Deep Slate Green #112f2c). Dark theme for evening sessions: surfaces are tuned shades of the deep green (bg #0c2421, panel #123430, panel2 #1b4540), coral is the accent, Naples Yellow is the highlight (notes, banners), sync OK is green so it never reads like an error. New coral barbell icons; theme colour updated. No behaviour changes.
 - **v1.3.0** (18 Dec 2026): Milestone 3, progress views. Exercise screen: a small chart of the last 12 sessions (top weight as a line with kg moved as faint bars; best reps for bodyweight; distance or time for cardio), the progression nudge and a neutral plateau line. Session cards: "Ready to go up" with a Use button that moves the unticked sets at the old top weight up one step (back-off sets stay), and a "New best" badge plus toast when a ticked set beats your previous best. Add exercise sheet: a "Not trained lately" filter. Neglect hints leave out Cardio and archived exercises. All worked out from the phone's own data each time a screen draws: nothing stored, no schema change, sync untouched.
 - **v1.3.1** (18 Dec 2026): "Check for update" no longer says you're up to date when it can't be sure. GitHub Pages can serve the old `sw.js` for up to 10 minutes after a release, so when the normal check finds nothing the app fetches a fresh copy (`sw.js?check=…`, the query string skips that cache) and compares versions: "v1.3.1 is out but hasn't reached your phone yet", "You're on the latest version (v…)", or an offline message. About text updated. `tests/update_test.py` covers it with the service worker running.
-- Next: use it at the gym; Milestone 4 (combined Monday review) once there are a few weeks of data.
+- **v1.4.0** (20 Dec 2026): Milestone 4, app side. A "This week's review" card on the Session tab (headline, status, "New" until opened) opens a Weekly reviews screen: the latest review in full (status, sessions / cardio minutes / sets, the write-up, this week's action, lifts, a weight line, weight and training together) and earlier weeks below. Also linked from the More tab. Reviews arrive by the normal pull and are read-only on the phone. `tests/review_test.py` covers it offline.
+- Milestone 4, review side: the `weigh-in-review` skill gains the gym section (reads `gym` straight from Supabase, writes one `gym.reviews` row a week, and adds an exercise section to the Weigh-In page). The Monday 08:40 task is unchanged and runs it.
+- Next: use it at the gym; the first combined review lands on the first Monday after the skill change is saved. Milestone 5 (gym dashboard) after 6–8 weeks of data.
 
 ## Code layout
 
-No build step. `index.html`, `style.css`, `app.js` (all logic: IndexedDB store mirrored in memory, sync, hash router, screens), `sw.js` (offline cache + update flow), `manifest.webmanifest`, `icons/`. Local records carry `_dirty: 1` and soft deletes (`deleted_at`). `tests/sync_test.py` runs the app in headless Chrome at 390×844 against a mock Supabase that follows the live database's rules (`python3 tests/sync_test.py <repo dir> <screenshot dir>`). `tests/progress_test.py` loads a few weeks of history offline and checks the Milestone 3 charts, bests, nudge, plateau and neglect rules (same arguments). Progress logic lives in the "Progress (Milestone 3)" block of app.js.
+No build step. `index.html`, `style.css`, `app.js` (all logic: IndexedDB store mirrored in memory, sync, hash router, screens), `sw.js` (offline cache + update flow), `manifest.webmanifest`, `icons/`. Local records carry `_dirty: 1` and soft deletes (`deleted_at`). `tests/sync_test.py` runs the app in headless Chrome at 390×844 against a mock Supabase that follows the live database's rules (`python3 tests/sync_test.py <repo dir> <screenshot dir>`). `tests/progress_test.py` loads a few weeks of history offline and checks the Milestone 3 charts, bests, nudge, plateau and neglect rules (same arguments). `tests/review_test.py` merges review rows as a pull would and checks the review card and screen offline. `tests/update_test.py` checks Check for update. Progress logic lives in the "Progress (Milestone 3)" block of app.js; review display in the "Reviews (Milestone 4)" block.
 
 ## Purpose
 
@@ -40,7 +42,7 @@ Not in scope for now: cardio tracking, fixed routines/templates (to come later, 
   - Client key: publishable key (`sb_publishable_…`). It is safe to ship in the app because Row Level Security restricts every row to its owner.
 - **Auth:** Supabase email + password, signed in once on the More tab (the session persists and refreshes itself). Stuart's user is created in the Supabase dashboard and public sign-ups are off, so the app has no sign-up screen. Signing in is optional: the app works fully without it, and anyone else opening the URL only gets their own empty, unsynced copy on their own phone.
 - **Weekly job (one skill, one scheduled task):** a `gym-weekly` skill, run by a weekly scheduled task, holds all the instructions. Every week it reads the `gym` tables through the Supabase connector and refreshes a Google Sheet copy of the data (this run also counts as the activity that stops the free project pausing). It runs on Sunday night so the Sheet is current before Monday's review. It does no analysis. Stuart can also say "update my gym sheet" in any chat.
-- **Weekly progress review (from M4):** the existing `weigh-in-review` skill and its Monday ~9am task become one combined weight-and-gym review. It reads weight from the Daily Weigh-In artifact and training from the gym Sheet, writes the weight review to the Weigh-In page as now (with an exercise section), and writes the gym part to `gym.reviews` so the app shows it. No separate gym review task.
+- **Weekly progress review (from M4):** the existing `weigh-in-review` skill and its Monday 08:40 task are one combined weight-and-gym review. It reads weight from the Daily Weigh-In artifact and training straight from Supabase (schema `gym`, read-only SELECTs), writes the weight review to the Weigh-In page as before (now with an exercise section), and writes the gym part to `gym.reviews` so the app shows it. It does not depend on the Sheet. No separate gym review task.
 - **Google Sheet export:** a one-way copy, rebuilt weekly (spreadsheet id `1ofJ3qY_2WgOUB6Pzmqb3C7WheA6T-_dNrMF1-rzI_HQ`). Tab `Sets` (A:M): one row per completed set of a finished session (date, exercise, type, muscle group, set, weight kg, reps, effort, duration min, distance m, preset, speed km/h, incline). Tab `Sessions` (A:F): one row per finished session (date, start, duration min, exercises, sets, weight moved kg; cardio is left out of weight moved). Soft-deleted rows are excluded. Edits in the Sheet don't flow back to the app. The exact queries live in the `gym-weekly` skill, which is the only place the steps are kept.
 
 ## Data model (schema `gym`)
@@ -53,9 +55,22 @@ All tables have `id` (uuid, generated on the phone so offline records can be cre
 | `sessions` | A gym visit: started/ended times, session note |
 | `session_exercises` | An exercise within a session: order, **effort** (`easy` = 3+ reps left, `moderate` = 1–2 left, `max` = nothing left), note |
 | `sets` | Set number, weight (kg), reps, completed. Cardio uses one row with `duration_min`, `distance_m` (always metres), `speed_kmh`, `incline` and `preset` instead |
-| `reviews` | Claude's review: period, markdown summary, structured suggestions (jsonb) |
+| `reviews` | Claude's weekly review: period, markdown summary, structured parts (jsonb). Written only by the review skill; read-only on the phone. See "Review rows" below |
 
 Weights are in kg.
+
+## Review rows (the contract between the skill and the app)
+
+- One row per week reviewed: `period_start` = the Monday, `period_end` = the Sunday of the week just ended. If a live row for that `period_start` exists, the skill updates it; otherwise it inserts one with `user_id` set to Stuart's (the SQL connector has no signed-in user, so the default `auth.uid()` would be empty). The sync trigger stamps `synced_at` and treats the write as an edit now, so the phone pulls it.
+- `summary_md`: 2–3 short paragraphs, under about 150 words. The app renders only paragraphs, `- ` bullets and `**bold**`; everything else shows as plain text.
+- `suggestions` (jsonb), every field optional:
+  - `status`: `building` (lifts rising or habit growing), `steady`, `slipping`, `quiet` (fewer than 2 sessions), `early` (not enough history to judge).
+  - `headline`: under 12 words. `action`: one sentence for this week.
+  - `stats`: `{sessions, cardio_min, sets}` for the week reviewed.
+  - `lifts`: up to 5 `{name, note}`, such as `{"name": "Leg press", "note": "100 kg, up 5"}`.
+  - `weight`: `{status, trend, change}` copied from the weigh-in review (status uses its words: ahead, ontrack, behind, reassess, paused).
+  - `links`: one or two sentences on weight and training together; "Too early to tell" until about 8 weeks of both.
+- The phone never pushes reviews (not in the push order, never marked dirty), so Claude's rows are never overwritten from a phone.
 
 ## Sync design
 
@@ -123,6 +138,10 @@ The weekly progress review goes further: patterns across sessions, balance betwe
   - Lesson (in playbook): In browser tests that seed IndexedDB and then reload, wait for the writes to commit first; a reload straight after the last write silently drops it and makes the app look broken.
 - 18 Dec 2026: The update check compares against a fresh copy of `sw.js` rather than trusting the browser's update check alone.
   - Lesson (in playbook): GitHub Pages caches files for up to 10 minutes, so a service worker update check can find nothing just after a release. Make "Check for update" compare against a cache-busted copy and say when a new version exists but hasn't arrived, instead of claiming the app is up to date.
+- 20 Dec 2026: The Monday review reads gym data straight from Supabase, not the Google Sheet. Fresher, no dependency on Sunday night's export having run, and it writes to Supabase anyway. The Sheet stays as Stuart's copy and the source for the M5 dashboard.
+  - Lesson: A scheduled analysis should read the source of truth, not an export made by another scheduled job, so one job failing can't silently feed stale data to the next.
+- 20 Dec 2026: Reviews are one row per week, written by the skill and read-only on the phone. The review card sits on the Session tab rather than a new tab; the Reviews screen is reached from it and from More.
+  - Lesson: Data a server-side job writes for the app to display should be pull-only on the device (never in the push queue), so a stale phone copy can never overwrite it.
 
 ## Gotchas to carry over
 

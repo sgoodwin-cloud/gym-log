@@ -36,7 +36,7 @@ with sync_playwright() as p:
         return page.inner_text('#toast')
 
     t = ask()
-    check('up to date: says so, with the version', t == 'You’re on the latest version (v1.3.1)', t)
+    check('up to date: says so, with the version', t == f"You’re on the latest version (v{page.evaluate('APP_VERSION')})", t)
 
     # GitHub's cache still hands out the old sw.js, but the fresh copy is newer
     ctx.route('**/sw.js?check=*', lambda r: r.fulfill(status=200, content_type='text/javascript', body=NEXT))
