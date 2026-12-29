@@ -13,6 +13,7 @@ TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews']
 db = {t: {} for t in TABLES}
 calls = []
 clock_skew = [0.0]
+asleep = [0]  # answer this many requests as a sleeping database does, then wake up
 reject_reps_over = [None]  # make the server reject sets with reps above this, to test partial failure
 tokens = {}
 
@@ -64,6 +65,9 @@ def json_resp(route, status, body, headers=None):
 def handle(route, request):
     u = urlparse(request.url); q = parse_qs(u.query, keep_blank_values=True); path = u.path
     calls.append((request.method, path, u.query))
+    if asleep[0] > 0:
+        asleep[0] -= 1
+        return json_resp(route, 540, {'message': 'Project paused'})
     h = request.headers
     if h.get('apikey') != 'sb_publishable_tf375w2WljNuuKg0uyQIkQ_MUpS_Olz': return json_resp(route, 401, {'message': 'No API key'})
     if path == '/auth/v1/token':
@@ -253,7 +257,28 @@ with sync_playwright() as p:
     ev(f'remove("sets", "{victim}")'); ev('syncNow()'); page.wait_for_timeout(1000)
     check('Delete synced as deleted_at, row kept', db['sets'][victim]['deleted_at'] is not None)
 
-    # --- 11. Phone wiped (iOS cleared storage): sign in again and everything comes back
+    # --- 11. Sleeping database: one request per try, sign-in kept, and it retries without a tap
+    ev('RETRY_MS.splice(0, 4, 1500, 1500, 1500, 1500)')  # same behaviour, shorter waits
+    ev('live("exercises").slice(0, 3).forEach(e => update("exercises", e.id, { muscle_group: "Asleep test" }))')
+    asleep[0] = 2; n = len(calls)
+    ev('syncNow()'); page.wait_for_timeout(600)
+    check('Asleep: stops after one request, not one per record', len(calls) == n + 1, len(calls) - n)
+    check('Asleep: says it is trying again, nothing lost', 'trying again' in ev('syncStatus().detail') and ev('dirtyCount()') == 3, ev('syncStatus().detail'))
+    page.wait_for_function('dirtyCount() === 0 && !sync.error', timeout=8000)
+    check('Awake: uploaded without a tap', len([e for e in db['exercises'].values() if e['muscle_group'] == 'Asleep test']) == 3)
+    ev('(() => { const a = getAuth(); a.expires_at = 1; setAuth(a); })()')
+    asleep[0] = 1
+    ev('syncNow()'); page.wait_for_timeout(600)
+    check('Asleep during token refresh: still signed in', ev('!!getAuth() && !getAuth().expired'))
+    page.wait_for_function('!sync.busy && !sync.error', timeout=8000)
+    asleep[0] = 10**6; n = len(calls)
+    ev('syncNow()'); page.wait_for_function("sync.error === 'Couldn’t reach the server'", timeout=12000)
+    page.wait_for_timeout(2500)
+    check('Never wakes: gives up after 5 tries', len(calls) == n + 5, len(calls) - n)
+    asleep[0] = 0
+    ev('syncNow()'); page.wait_for_function('!sync.busy && !sync.error', timeout=8000)
+
+    # --- 12. Phone wiped (iOS cleared storage): sign in again and everything comes back
     snapshot = {t: len([r for r in db[t].values()]) for t in TABLES}
     page.evaluate('localStorage.clear()')
     page.evaluate("new Promise(r => { idb.close(); const q = indexedDB.deleteDatabase('gym-log'); q.onsuccess = q.onerror = q.onblocked = () => r(); })")
@@ -273,7 +298,7 @@ with sync_playwright() as p:
     hist = page.inner_text('#view')
     check('History shows the restored sessions', hist.count('exercises') >= 2, hist[:200])
 
-    # --- 12. Sign out keeps data
+    # --- 13. Sign out keeps data
     page.goto(BASE + '#/more'); page.wait_for_selector('#sign-out'); page.click('#sign-out'); page.click('[data-ok]'); page.wait_for_timeout(300)
     check('Signed out, data still on the phone', ev('live("sessions").length') >= 2 and page.query_selector('#sign-in') is not None)
     page.goto(BASE + '#/session'); page.wait_for_timeout(300); shot('07-home-signed-out')

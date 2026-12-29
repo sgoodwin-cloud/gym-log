@@ -1,0 +1,60 @@
+# Checks the live app four times a day. This also stops Supabase's free plan pausing the database.
+# If a check fails it opens a GitHub issue, which emails the owner, and closes it once things recover.
+name: Keep Gym Log awake
+
+on:
+  schedule:
+    - cron: '41 4,9,14,19 * * *' # UTC
+  workflow_dispatch: # adds a "Run workflow" button in the Actions tab
+  pull_request: # tries out changes to the check itself, without opening or closing issues
+    paths:
+      - .github/workflows/keep-awake.yml
+      - scripts/check-live.mjs
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency: keep-awake-${{ github.ref }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: Gym Log is not responding
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the app, sign-in and database
+        run: |
+          set -o pipefail
+          node scripts/check-live.mjs | tee result.txt
+
+      - name: Report a problem
+        if: failure() && github.event_name != 'pull_request'
+        run: |
+          open=$(gh issue list --state open --limit 100 --json number,title --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ -z "$open" ]; then
+            {
+              echo "The automatic check could not reach Gym Log:"
+              echo
+              echo '```'
+              cat result.txt 2>/dev/null || echo 'The check did not run.'
+              echo '```'
+              echo
+              echo "What to do: open https://supabase.com/dashboard and look at the personal-projects project. If it says it is paused, choose Resume project. If it looks fine, check https://status.supabase.com."
+              echo
+              echo "This issue closes itself when the check next passes. Run details: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            } > issue.md
+            gh issue create --title "$TITLE" --body-file issue.md --assignee "$GITHUB_REPOSITORY_OWNER"
+          fi
+
+      - name: Close the report once it recovers
+        if: success() && github.event_name != 'pull_request'
+        run: |
+          for number in $(gh issue list --state open --limit 100 --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number"); do
+            gh issue close "$number" --comment "Gym Log is responding again."
+          done

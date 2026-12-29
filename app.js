@@ -1,7 +1,7 @@
 /* Gym Log — offline-first gym tracker, synced to Supabase when there's signal. */
 'use strict';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 const TABLES = ['exercises', 'sessions', 'session_exercises', 'sets', 'reviews'];
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core', 'Full body', 'Cardio'];
 const KINDS = { machine: 'Machine', free_weight: 'Free weight', cable: 'Cable', bodyweight: 'Bodyweight', cardio: 'Cardio', other: 'Other' };
@@ -116,7 +116,8 @@ const COLS = {
 };
 const NOT_NULL = { archived: false, completed: false, position: 0, kind: 'other', set_number: 1 };
 const INTS = ['default_sets', 'default_reps', 'reps', 'position', 'set_number'];
-const sync = { busy: false, again: false, error: null, failedRows: 0, lastOk: null, timer: null };
+const sync = { busy: false, again: false, error: null, failedRows: 0, lastOk: null, timer: null, retries: 0 };
+const RETRY_MS = [5000, 15000, 30000, 60000]; // after a failed connection, for as long as the app stays open
 
 class SyncError extends Error { constructor(msg, kind) { super(msg); this.kind = kind; } }
 
@@ -138,6 +139,8 @@ async function sbFetch(path, { method = 'GET', body, headers = {}, token } = {})
   } catch (e) {
     throw new SyncError('Couldn’t reach the server', 'network');
   } finally { clearTimeout(timer); }
+  // The free database sleeps when idle. While it wakes, these answers mean "not there yet", not "your data is wrong".
+  if ((res.status >= 502 && res.status <= 504) || res.status >= 520) throw new SyncError('Couldn’t reach the server', 'network');
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
@@ -268,13 +271,17 @@ async function syncNow({ manual = false } = {}) {
     for (const t of PUSH_ORDER) failed += await pushTable(t);
     for (const t of TABLES) changed += await pullTable(t);
     if (changed && dedupeExercises()) { changed++; for (const t of PUSH_ORDER) failed += await pushTable(t); }
-    sync.failedRows = failed;
+    sync.failedRows = failed; sync.retries = 0;
     sync.error = failed ? `${failed} change${failed === 1 ? '' : 's'} couldn’t upload` : null;
     sync.lastOk = nowISO(); setMeta('lastSync', sync.lastOk);
     if (manual) toast(failed ? sync.error : 'All synced');
   } catch (e) {
     sync.error = e.message || 'Sync failed';
-    if (e.kind === 'network') sync.error = 'Couldn’t reach the server';
+    if (e.kind === 'network') {
+      const wait = navigator.onLine && RETRY_MS[sync.retries++];
+      sync.error = wait ? 'Couldn’t reach the server · trying again' : 'Couldn’t reach the server';
+      if (wait) syncSoon(wait); else sync.retries = 0;
+    }
     if (manual) toast(sync.error);
   } finally {
     sync.busy = false;
